@@ -241,3 +241,31 @@ Reports (the staff dashboard today) can read from a PostgreSQL streaming replica
 To build a streaming replica on a server you control, run `pg_basebackup -h <primary> -U <replication user> -D <data dir> -X stream -R`, then start the new server with `hot_standby = on`. The `-R` flag writes the connection settings for you. Create the replication user with `CREATE ROLE ... WITH LOGIN REPLICATION`. Managed PostgreSQL services (Azure Database for PostgreSQL, RDS, Cloud SQL) offer read replicas as a setting, and you point `DATABASE_REPLICA_URL` at it.
 
 The replica tests in `test/replica.test.js` run when `DATABASE_REPLICA_URL` is set and are skipped otherwise. With a replica configured, the suite checks that the dashboard returns identical numbers from the replica and the primary after replication catches up, that reports fall back to the primary when the replica is stopped, and that the lag metric is reported.
+
+## Offline install (air-gapped or internet-connected)
+
+Every release can ship as an offline bundle that runs with no internet access.
+
+**Build the bundle** (on a machine with internet access, from a clean checkout):
+
+```
+scripts/build-bundle.sh
+```
+
+This writes `dist/cc3-<version>.tar.gz` and a `.sha256` checksum file. The bundle contains only committed files and the production dependencies pinned in `package-lock.json`.
+
+**Install on the target machine.** You need Node 22.13 or newer and a PostgreSQL 16 database.
+
+```
+sha256sum -c cc3-<version>.tar.gz.sha256
+tar -xzf cc3-<version>.tar.gz && cd cc3-<version>
+DATABASE_URL=postgres://cc3:...@db-host:5432/cc3 PORT=3000 scripts/install-bundle.sh
+```
+
+Then check the install with `scripts/smoke.sh http://127.0.0.1:3000`. It signs in, lists requests, and reads the dashboard.
+
+**Test the no-internet claim.** `unshare -n scripts/airgap-check.sh <command>` runs a command in a network namespace with only loopback and a fresh PostgreSQL. The install check runs the same way, so a passing run means the app works with no route out. Run it as root on Linux.
+
+Text messages need an SMS gateway reachable from the network you install in. Set `CC3_SMS_API_BASE_URL` to its base URL. Email needs a relay set with `CC3_EMAIL_WEBHOOK_URL`.
+
+Windows: the namespace check is Linux only, and the bundle has not been tested on Windows yet.
