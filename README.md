@@ -289,3 +289,12 @@ How it works: CC3 finds the person's entry with the service account, checks the 
 Local accounts still work while directory sign-in is on, so there is always a way in if the directory is down. For a city that uses only the directory, set `LOCAL_LOGIN=false`. A directory outage then shows a clear message, and residents who registered locally cannot sign in until local sign-in is turned back on.
 
 Verified: against a real OpenLDAP server (staff, admin, resident, wrong and empty passwords, and role changes after group edits), and by the automated tests in `test/ldap.test.js`, which use an in-process directory. Not yet verified: `ldaps://` with a city CA certificate, and Active Directory itself.
+
+## Release signing
+
+Release bundles are signed with the release key, which the city's release owner holds. The signing key never goes in the repository.
+
+- **Sign a release:** `CC3_SIGNING_KEY=<key id> scripts/build-bundle.sh`. This writes `cc3-<version>.tar.gz.asc` next to the bundle. Without the setting, the build still runs but prints a warning that the bundle is unsigned, and release builds must set it.
+- **Verify before installing:** `scripts/verify-bundle.sh cc3-<version>.tar.gz release-public-key.asc`. It checks the checksum and the signature with a temporary keyring, so it never changes your own keyring. Only install a bundle that reports "Signature OK".
+
+Verified with a throwaway test key: a good bundle passes, a modified bundle fails the checksum, a bundle whose checksum was rewritten fails the signature, and a bundle signed by a different key fails. The test key was deleted afterward.
