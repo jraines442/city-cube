@@ -23,6 +23,8 @@ function configFromEnv(env = process.env) {
     },
     sms: {
       provider: env.CC3_SMS_PROVIDER || 'outbox', // 'outbox' or 'twilio'
+      // Where the SMS API lives. Leave empty for Twilio's public API; set it to an internal gateway for air-gapped sites.
+      apiBaseUrl: (env.CC3_SMS_API_BASE_URL || 'https://api.twilio.com/2010-04-01').replace(/\/+$/, ''),
       twilioSid: env.CC3_TWILIO_SID || '',
       twilioToken: env.CC3_TWILIO_TOKEN || '',
       from: env.CC3_TWILIO_FROM || '',
@@ -42,8 +44,9 @@ async function sendEmail(cfg, msg) {
 
 async function sendSms(cfg, msg) {
   if (!cfg.twilioSid || !cfg.twilioToken || !cfg.from) throw new Error('Twilio settings are incomplete');
+  const base = cfg.apiBaseUrl || 'https://api.twilio.com/2010-04-01';
   const res = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(cfg.twilioSid)}/Messages.json`,
+    `${base}/Accounts/${encodeURIComponent(cfg.twilioSid)}/Messages.json`,
     {
       method: 'POST',
       headers: {

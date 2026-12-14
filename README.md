@@ -187,6 +187,7 @@ By default nothing leaves the computer. Each message is recorded in the database
 | `CC3_EMAIL_FROM` | Sender shown on emails |
 | `CC3_SMS_PROVIDER` | `outbox` (default) or `twilio` |
 | `CC3_TWILIO_SID`, `CC3_TWILIO_TOKEN`, `CC3_TWILIO_FROM` | Twilio account details, used with `twilio` |
+| `CC3_SMS_API_BASE_URL` | Base URL of the SMS API (Twilio-compatible). Leave empty for Twilio's public API; set it to an internal gateway for air-gapped sites |
 
 Direct SMTP is not built in, to keep the demo free of dependencies. Using a relay or webhook is the intended route for now.
 

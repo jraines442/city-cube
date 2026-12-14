@@ -43,7 +43,7 @@ Starting point: the zero-dependency demo (`cc3-foundation`, branch `demo-v0.3`).
 
 ## Step 8: Air-gapped and internet-connected installs
 - Runtime rule: CC3 connects only to services the city configures (database, object store, identity provider, mail relay, SMS gateway). It never fetches anything from a public site at runtime, including fonts, scripts, maps or geocoding.
-- SMS sending is hard-coded to Twilio's public API. Make the base URL configurable so a city's internal gateway works.
+- SMS sending is hard-coded to Twilio's public API. Done: `CC3_SMS_API_BASE_URL` points it at a city gateway (Twilio-compatible API), tested against a loopback gateway.
 - Each release ships as an offline bundle: container images, the Helm chart, locked dependencies, install scripts, checksums and signatures.
 - Upgrades use the same bundle path in both network modes, with a pre-upgrade backup and a rollback procedure.
 - Baseline (done): the full test suite passes in a network namespace that contains only loopback, with its own PostgreSQL. Result: 47 pass, 3 replica tests skipped because no replica runs in that namespace.
