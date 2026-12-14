@@ -11,14 +11,16 @@
   "scripts": {
     "start": "node server.js",
     "worker": "node worker.js",
-    "test": "node --test --test-concurrency=1 test/app.test.js test/features.test.js test/storage.test.js test/queue.test.js test/instances.test.js test/oidc.test.js test/ops.test.js test/replica.test.js test/sms.test.js"
+    "test": "node --test --test-concurrency=1 test/app.test.js test/features.test.js test/storage.test.js test/queue.test.js test/instances.test.js test/oidc.test.js test/ops.test.js test/replica.test.js test/sms.test.js test/ldap.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1184.0",
     "jose": "^5.10.0",
+    "ldapts": "^9.3.6",
     "pg": "^8.16.0"
   },
   "devDependencies": {
+    "ldapjs": "^3.0.7",
     "s3rver": "^3.7.1"
   }
 }

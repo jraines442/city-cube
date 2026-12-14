@@ -7,6 +7,7 @@ const { logEvent, nowIso, makeNumber } = require('./db');
 const { STATUSES, STATUS_LABELS, PRIORITIES, ROLES, ACTIVE_SQL, EMAIL_RE } = require('./constants');
 const { createNotifier } = require('./notify');
 const { createOidc } = require('./oidc');
+const { createLdap } = require('./ldap');
 const { createRateLimiter } = require('./ratelimit');
 const { log } = require('./logger');
 const { MAX_PHOTO_BYTES, MAX_PHOTOS_PER_TICKET, detectImage, cleanFilename, decodeBase64 } = require('./uploads');
@@ -72,6 +73,7 @@ function clientAddress(req) {
 function createApi(db, options = {}) {
   const storage = options.storage || createStorage();
   const oidc = options.auth && options.auth.oidc ? createOidc(options.auth.oidc) : null;
+  const ldap = options.auth && options.auth.ldap ? createLdap(options.auth.ldap) : null;
   const localLogin = !(options.auth && options.auth.localLogin === false);
   const notifier = options.notifier || createNotifier(db);
   const table = [];
@@ -173,7 +175,7 @@ function createApi(db, options = {}) {
     return created({ token: await startSession(db, userId), user: await publicUser(db, userId) });
   }, { limit: SIGNIN_LIMIT });
 
-  route('GET', '/api/auth/config', 'none', () => ok({ localLogin, oidc: Boolean(oidc) }));
+  route('GET', '/api/auth/config', 'none', () => ok({ localLogin, oidc: Boolean(oidc), ldap: Boolean(ldap) }));
 
   // Sign-in with the city's identity provider. The browser is redirected to the provider and back.
   route('GET', '/api/auth/oidc/login', 'none', async () => {
@@ -196,12 +198,24 @@ function createApi(db, options = {}) {
   });
 
   route('POST', '/api/auth/login', 'none', async ({ body }) => {
-    if (!localLogin) throw new HttpError(403, 'Password sign-in is turned off. Use the city sign-in instead.');
-    const email = normalizeEmail(body.email);
     const password = typeof body.password === 'string' ? body.password : '';
+    // With a city directory, the sign-in name can be a username such as jdoe, not only an email address.
+    if (ldap) {
+      const identifier = typeof body.email === 'string' ? body.email.trim().slice(0, 200) : '';
+      const person = await ldap.authenticate(identifier, password);
+      if (person) {
+        const userId = await upsertOidcUser(person);
+        return ok({ token: await startSession(db, userId), user: await publicUser(db, userId) });
+      }
+    }
+    if (!localLogin) {
+      if (ldap) throw new HttpError(401, 'Name or password is incorrect');
+      throw new HttpError(403, 'Password sign-in is turned off. Use the city sign-in instead.');
+    }
+    const email = ldap ? String(body.email || '').trim().toLowerCase() : normalizeEmail(body.email);
     const row = await db.get('SELECT id, password_hash FROM users WHERE email = ?', [email]);
-    if (!row || !verifyPassword(password, row.password_hash)) {
-      throw new HttpError(401, 'Email or password is incorrect');
+    if (!row || row.password_hash === OIDC_PASSWORD || !verifyPassword(password, row.password_hash)) {
+      throw new HttpError(401, ldap ? 'Name or password is incorrect' : 'Email or password is incorrect');
     }
     return ok({ token: await startSession(db, row.id), user: await publicUser(db, row.id) });
   }, { limit: SIGNIN_LIMIT });

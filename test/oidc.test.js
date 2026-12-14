@@ -74,7 +74,7 @@ after(async () => {
 
 test('the sign-in page is told that city sign-in is on', async () => {
   const res = await fetch(`${base}/api/auth/config`);
-  assert.deepEqual(await res.json(), { localLogin: true, oidc: true });
+  assert.deepEqual(await res.json(), { localLogin: true, oidc: true, ldap: false });
 });
 
 test('a person in the staff group signs in as staff', async () => {
@@ -145,7 +145,7 @@ test('turning off password sign-in blocks the password form only', async () => {
   try {
     const url = `http://127.0.0.1:${local.port}`;
     const config = await (await fetch(`${url}/api/auth/config`)).json();
-    assert.deepEqual(config, { localLogin: false, oidc: true });
+    assert.deepEqual(config, { localLogin: false, oidc: true, ldap: false });
 
     const password = await fetch(`${url}/api/auth/login`, {
       method: 'POST',

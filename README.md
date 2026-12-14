@@ -269,3 +269,23 @@ Then check the install with `scripts/smoke.sh http://127.0.0.1:3000`. It signs i
 Text messages need an SMS gateway reachable from the network you install in. Set `CC3_SMS_API_BASE_URL` to its base URL. Email needs a relay set with `CC3_EMAIL_WEBHOOK_URL`.
 
 Windows: the namespace check is Linux only, and the bundle has not been tested on Windows yet.
+
+## City directory sign-in (LDAP or Active Directory)
+
+Set `LDAP_URL` and staff can sign in with their directory username or email and password. CC3 never stores those passwords.
+
+| Setting | Meaning |
+|---|---|
+| `LDAP_URL` | `ldap://host:389` or `ldaps://host:636`. Leave empty to turn directory sign-in off |
+| `LDAP_BIND_DN`, `LDAP_BIND_PASSWORD` | Read-only service account used to find people and groups |
+| `LDAP_USER_BASE` | Where people live, for example `ou=people,dc=city,dc=gov` |
+| `LDAP_USER_FILTER` | Matches the typed name. Default matches `mail`, `uid` or `sAMAccountName` |
+| `LDAP_ADMIN_GROUP_DN`, `LDAP_STAFF_GROUP_DN` | Groups that give the admin or staff role. Everyone else is a resident |
+| `LDAP_GROUP_BASE` | Where the groups are. Defaults to the parent of the group DN above |
+| `LDAP_CA_FILE` | The city's internal CA certificate, for `ldaps://` |
+
+How it works: CC3 finds the person's entry with the service account, checks the password by binding as that person, then reads which groups list them as a member. Roles are refreshed at each sign-in, so removing someone from a group lowers their access the next time they sign in. Empty passwords are refused, and a name that matches more than one entry is refused.
+
+Local accounts still work while directory sign-in is on, so there is always a way in if the directory is down. For a city that uses only the directory, set `LOCAL_LOGIN=false`. A directory outage then shows a clear message, and residents who registered locally cannot sign in until local sign-in is turned back on.
+
+Verified: against a real OpenLDAP server (staff, admin, resident, wrong and empty passwords, and role changes after group edits), and by the automated tests in `test/ldap.test.js`, which use an in-process directory. Not yet verified: `ldaps://` with a city CA certificate, and Active Directory itself.

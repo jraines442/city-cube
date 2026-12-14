@@ -145,25 +145,25 @@
   }
 
   async function viewLogin() {
-    const config = await api('GET', '/auth/config').catch(() => ({ localLogin: true, oidc: false }));
+    const config = await api('GET', '/auth/config').catch(() => ({ localLogin: true, oidc: false, ldap: false }));
     const cityButton = config.oidc
       ? h('a', { class: 'button', href: '/api/auth/oidc/login' }, 'Sign in with your city account')
       : null;
-    if (!config.localLogin) {
+    if (!config.localLogin && !config.ldap) {
       return authShell('Sign in', h('div', { class: 'stack' },
         cityButton || h('p', { class: 'error' }, 'No sign-in method is configured.')));
     }
     const error = h('p', { class: 'error', role: 'alert' });
-    const email = h('input', { type: 'email', required: true, autocomplete: 'username' });
+    const email = h('input', { type: config.ldap ? 'text' : 'email', required: true, autocomplete: 'username' });
     const password = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
     const submit = h('button', { type: 'submit' }, 'Sign in');
 
-    const demo = h('div', { class: 'demo' },
+    const demo = config.localLogin ? h('div', { class: 'demo' },
       h('strong', { class: 'small' }, 'Demo accounts (fictional data)'),
       DEMO_ACCOUNTS.map(([label, mail, pass]) => h('button', {
         type: 'button', class: 'ghost small',
         onclick: () => { email.value = mail; password.value = pass; },
-      }, `${label}: ${mail}`)));
+      }, `${label}: ${mail}`))) : null;
 
     const form = h('form', {
       class: 'stack',
@@ -180,11 +180,11 @@
           submit.disabled = false;
         }
       },
-    }, labeled('Email', email), labeled('Password', password), error, submit);
+    }, labeled(config.ldap ? 'Email or username' : 'Email', email), labeled('Password', password), error, submit);
 
     return authShell('Sign in', h('div', { class: 'stack' }, cityButton, form), [
       h('p', { class: 'muted' }, 'New to CC3? ', h('a', { href: '#/register' }, 'Create a resident account')),
-      demo,
+      ...(demo ? [demo] : []),
     ]);
   }
 
