@@ -1,16 +1,62 @@
 /* CC3 demo single-page app. Plain JavaScript, no build step.
- * All content is inserted with DOM APIs (never innerHTML), so user text cannot inject markup. */
+ * All content is inserted with DOM APIs (never innerHTML), so user text cannot inject markup.
+ * Every sentence the interface shows comes from public/locales/<language>.json through t(). */
 (() => {
   'use strict';
 
-  const state = { token: localStorage.getItem('cc3.token'), user: null, meta: null };
+  const LOCALES = [['en', 'English'], ['es', 'Español']];
+  // The server sends status, priority and role as codes; the words come from the locale files.
+  const STATUS_KEYS = ['new', 'open', 'in_progress', 'waiting_citizen', 'closed', 'rejected'];
+  const PRIORITY_KEYS = ['low', 'medium', 'high', 'critical'];
+  const ROLE_KEYS = ['citizen', 'staff', 'admin'];
+  const DEMO_ACCOUNTS = [
+    ['citizen', 'citizen@demo.city', 'Citizen123!'],
+    ['staff', 'staff@demo.city', 'Staff123!'],
+    ['admin', 'admin@demo.city', 'Admin123!'],
+  ];
+
+  function chooseLocale() {
+    const saved = localStorage.getItem('cc3.locale');
+    if (LOCALES.some(([code]) => code === saved)) return saved;
+    return (navigator.language || 'en').toLowerCase().startsWith('es') ? 'es' : 'en';
+  }
+
+  const state = {
+    token: localStorage.getItem('cc3.token'),
+    user: null,
+    meta: null,
+    locale: chooseLocale(),
+    strings: {},
+    fallback: {},
+    renderSeq: 0,
+  };
   const app = document.getElementById('app');
 
-  const DEMO_ACCOUNTS = [
-    ['Resident', 'citizen@demo.city', 'Citizen123!'],
-    ['Staff', 'staff@demo.city', 'Staff123!'],
-    ['Administrator', 'admin@demo.city', 'Admin123!'],
-  ];
+  // ---------- Translations ----------
+  async function loadLocale(code) {
+    const res = await fetch(`/locales/${code}.json`);
+    if (!res.ok) throw new Error(`No translation file for ${code}`);
+    return res.json();
+  }
+
+  async function loadStrings(code) {
+    if (!Object.keys(state.fallback).length) state.fallback = await loadLocale('en');
+    state.strings = code === 'en' ? state.fallback : await loadLocale(code).catch(() => state.fallback);
+    document.documentElement.lang = code;
+  }
+
+  // Looks up a sentence in the current language, falls back to English, and fills in {name} values.
+  function t(key, vars = {}) {
+    const text = state.strings[key] ?? state.fallback[key] ?? key;
+    return text.replace(/\{(\w+)\}/g, (_, name) => (vars[name] === undefined ? '' : String(vars[name])));
+  }
+
+  async function setLocale(code) {
+    localStorage.setItem('cc3.locale', code);
+    state.locale = code;
+    await loadStrings(code);
+    await render();
+  }
 
   // ---------- Small helpers ----------
   function h(tag, props, ...children) {
@@ -30,23 +76,25 @@
     return el;
   }
 
-  function selectEl(options, selected) {
-    return h('select', {}, options.map(([value, label]) =>
-      h('option', { value, selected: value === selected ? true : null }, label)));
+  // A dropdown. The label gives screen readers a name for the control.
+  function selectEl(options, selected, label) {
+    return h('select', { 'aria-label': label }, options.map(([value, text]) =>
+      h('option', { value, selected: value === selected ? true : null }, text)));
   }
 
   const labeled = (text, control) => h('label', { class: 'field' }, h('span', {}, text), control);
   const card = (...children) => h('section', { class: 'card' }, ...children);
   const table = (headers, rows) => h('div', { class: 'table-wrap' },
     h('table', {},
-      h('thead', {}, h('tr', {}, headers.map((text) => h('th', {}, text)))),
+      h('thead', {}, h('tr', {}, headers.map((text) => h('th', { scope: 'col' }, text)))),
       h('tbody', {}, rows.map((cells) => h('tr', {}, cells.map((cell) => h('td', {}, cell)))))));
 
-  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
-  const statusLabel = (value) => state.meta?.statuses.find((s) => s.value === value)?.label || value;
+  const statusLabel = (value) => t(`status.${value}`);
   const pill = (status) => h('span', { class: `pill s-${status}` }, statusLabel(status));
-  const priorityBadge = (priority) => h('span', { class: `prio p-${priority}` }, cap(priority));
-  const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+  const priorityBadge = (priority) => h('span', { class: `prio p-${priority}` }, t(`priority.${priority}`));
+  const roleLabel = (role) => t(`role.${role}`);
+  const fmtDate = (iso) => (iso ? new Date(iso).toLocaleString(state.locale, { dateStyle: 'medium', timeStyle: 'short' }) : '—');
+  const fmtDay = (iso) => (iso ? new Date(iso).toLocaleDateString(state.locale, { dateStyle: 'medium' }) : '—');
   const isStaff = () => state.user?.role === 'staff' || state.user?.role === 'admin';
   const isAdmin = () => state.user?.role === 'admin';
   const debounce = (fn, ms) => { let timer; return (...args) => { clearTimeout(timer); timer = setTimeout(() => fn(...args), ms); }; };
@@ -56,13 +104,13 @@
 
   // Photos are read as base64 and sent in JSON, so the server can apply the same checks as for other input.
   function readPhoto(file) {
-    if (!file) throw new Error('Choose a photo first.');
-    if (!PHOTO_TYPES.includes(file.type)) throw new Error('Upload a JPEG, PNG or WebP photo.');
-    if (file.size > MAX_PHOTO_MB * 1024 * 1024) throw new Error(`Photos must be ${MAX_PHOTO_MB} MB or smaller.`);
+    if (!file) throw new Error(t('photo.choose'));
+    if (!PHOTO_TYPES.includes(file.type)) throw new Error(t('photo.type'));
+    if (file.size > MAX_PHOTO_MB * 1024 * 1024) throw new Error(t('photo.tooBig', { max: MAX_PHOTO_MB }));
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = () => resolve(String(reader.result).split(',')[1]);
-      reader.onerror = () => reject(new Error('Could not read that file.'));
+      reader.onerror = () => reject(new Error(t('photo.readError')));
       reader.readAsDataURL(file);
     });
   }
@@ -75,7 +123,7 @@
   // Photos need the sign-in token, which an image tag cannot send, so they are fetched and shown from a local URL.
   async function fetchPhotoUrl(attachmentId) {
     const res = await fetch(`/api/attachments/${attachmentId}`, { headers: { Authorization: `Bearer ${state.token}` } });
-    if (!res.ok) throw new Error('Photo unavailable');
+    if (!res.ok) throw new Error(t('photos.unavailable'));
     return URL.createObjectURL(await res.blob());
   }
 
@@ -89,7 +137,7 @@
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const error = new Error(data.error || `Something went wrong (${res.status})`);
+      const error = new Error(data.error || t('api.generic', { status: res.status }));
       error.status = res.status;
       throw error;
     }
@@ -118,27 +166,36 @@
   // ---------- Layout ----------
   function navigation() {
     const links = isStaff()
-      ? [['#/tickets', 'Work queue'], ['#/dashboard', 'Dashboard'], ['#/new', 'New request']]
-      : [['#/tickets', 'My requests'], ['#/new', 'New request']];
-    links.push(['#/settings', 'Notifications']);
-    if (isAdmin()) links.push(['#/users', 'Users'], ['#/categories', 'Categories'], ['#/audit', 'Audit log']);
-    const roleName = { citizen: 'Resident', staff: 'Staff', admin: 'Administrator' }[state.user.role];
+      ? [['#/tickets', t('nav.workQueue')], ['#/dashboard', t('nav.dashboard')], ['#/new', t('nav.newRequest')]]
+      : [['#/tickets', t('nav.myRequests')], ['#/new', t('nav.newRequest')]];
+    links.push(['#/settings', t('nav.notifications')]);
+    if (isAdmin()) {
+      links.push(['#/users', t('nav.users')], ['#/categories', t('nav.categories')], ['#/audit', t('nav.audit')]);
+    }
     return h('header', { class: 'topbar' },
-      h('div', { class: 'brand' }, h('strong', {}, 'CC3'), h('span', {}, ' · City in a Box (demo)')),
-      h('nav', {}, links.map(([href, text]) => h('a', { href }, text))),
+      h('div', { class: 'brand' }, h('strong', {}, 'CC3'), h('span', {}, t('brand.tagline'))),
+      h('nav', { 'aria-label': t('nav.label') }, links.map(([href, text]) => h('a', { href }, text))),
       h('div', { class: 'who' },
-        h('span', {}, `${state.user.name} · ${roleName}`),
-        h('button', { class: 'ghost small', onclick: logout }, 'Sign out')));
+        h('span', {}, `${state.user.name} · ${roleLabel(state.user.role)}`),
+        h('button', { class: 'ghost small', onclick: logout }, t('nav.signOut'))));
   }
 
   const layout = (content) => h('div', {}, navigation(), h('main', { class: 'container' }, content));
-  const mount = (node) => app.replaceChildren(node);
+
+  // Every screen ends with the language choice, so it is available before and after sign-in.
+  function languagePicker() {
+    const select = selectEl(LOCALES, state.locale, t('lang.label'));
+    select.addEventListener('change', () => setLocale(select.value));
+    return h('footer', { class: 'lang-footer' }, h('label', { class: 'inline' }, `${t('lang.label')} `, select));
+  }
+
+  const mount = (node) => app.replaceChildren(node, languagePicker());
 
   // ---------- Sign in and registration ----------
   function authShell(title, form, extras = []) {
     return h('div', { class: 'auth' },
       h('div', { class: 'auth-card' },
-        h('p', { class: 'muted small' }, 'CC3 · City in a Box · Demo with sample data'),
+        h('p', { class: 'muted small' }, t('app.tagline')),
         h('h1', {}, title),
         form,
         ...extras));
@@ -147,23 +204,23 @@
   async function viewLogin() {
     const config = await api('GET', '/auth/config').catch(() => ({ localLogin: true, oidc: false, ldap: false }));
     const cityButton = config.oidc
-      ? h('a', { class: 'button', href: '/api/auth/oidc/login' }, 'Sign in with your city account')
+      ? h('a', { class: 'button', href: '/api/auth/oidc/login' }, t('login.cityButton'))
       : null;
     if (!config.localLogin && !config.ldap) {
-      return authShell('Sign in', h('div', { class: 'stack' },
-        cityButton || h('p', { class: 'error' }, 'No sign-in method is configured.')));
+      return authShell(t('login.title'), h('div', { class: 'stack' },
+        cityButton || h('p', { class: 'error' }, t('login.notConfigured'))));
     }
     const error = h('p', { class: 'error', role: 'alert' });
     const email = h('input', { type: config.ldap ? 'text' : 'email', required: true, autocomplete: 'username' });
     const password = h('input', { type: 'password', required: true, autocomplete: 'current-password' });
-    const submit = h('button', { type: 'submit' }, 'Sign in');
+    const submit = h('button', { type: 'submit' }, t('login.submit'));
 
     const demo = config.localLogin ? h('div', { class: 'demo' },
-      h('strong', { class: 'small' }, 'Demo accounts (fictional data)'),
-      DEMO_ACCOUNTS.map(([label, mail, pass]) => h('button', {
+      h('strong', { class: 'small' }, t('login.demoHeading')),
+      DEMO_ACCOUNTS.map(([role, mail, pass]) => h('button', {
         type: 'button', class: 'ghost small',
         onclick: () => { email.value = mail; password.value = pass; },
-      }, `${label}: ${mail}`))) : null;
+      }, `${roleLabel(role)}: ${mail}`))) : null;
 
     const form = h('form', {
       class: 'stack',
@@ -180,10 +237,11 @@
           submit.disabled = false;
         }
       },
-    }, labeled(config.ldap ? 'Email or username' : 'Email', email), labeled('Password', password), error, submit);
+    }, labeled(config.ldap ? t('login.emailOrUser') : t('login.email'), email),
+      labeled(t('login.password'), password), error, submit);
 
-    return authShell('Sign in', h('div', { class: 'stack' }, cityButton, form), [
-      h('p', { class: 'muted' }, 'New to CC3? ', h('a', { href: '#/register' }, 'Create a resident account')),
+    return authShell(t('login.title'), h('div', { class: 'stack' }, cityButton, form), [
+      h('p', { class: 'muted' }, `${t('login.newHere')} `, h('a', { href: '#/register' }, t('login.createAccount'))),
       ...(demo ? [demo] : []),
     ]);
   }
@@ -194,7 +252,7 @@
     const email = h('input', { type: 'email', required: true, autocomplete: 'email' });
     const password = h('input', { type: 'password', required: true, minlength: 8, autocomplete: 'new-password' });
     const confirm = h('input', { type: 'password', required: true, minlength: 8, autocomplete: 'new-password' });
-    const submit = h('button', { type: 'submit' }, 'Create account');
+    const submit = h('button', { type: 'submit' }, t('register.submit'));
 
     const form = h('form', {
       class: 'stack',
@@ -202,7 +260,7 @@
         event.preventDefault();
         error.textContent = '';
         if (password.value !== confirm.value) {
-          error.textContent = 'The two passwords do not match.';
+          error.textContent = t('register.mismatch');
           return;
         }
         submit.disabled = true;
@@ -217,12 +275,12 @@
           submit.disabled = false;
         }
       },
-    }, labeled('Full name', name), labeled('Email', email),
-      labeled('Password (8 or more characters)', password), labeled('Confirm password', confirm),
+    }, labeled(t('register.name'), name), labeled(t('register.email'), email),
+      labeled(t('register.password'), password), labeled(t('register.confirm'), confirm),
       error, submit);
 
-    return authShell('Create a resident account', form, [
-      h('p', { class: 'muted' }, 'Already registered? ', h('a', { href: '#/login' }, 'Sign in')),
+    return authShell(t('register.title'), form, [
+      h('p', { class: 'muted' }, `${t('register.already')} `, h('a', { href: '#/login' }, t('register.signIn'))),
     ]);
   }
 
@@ -230,14 +288,14 @@
   async function viewTickets() {
     const staff = isStaff();
     const statusOptions = [
-      ...(staff ? [['active', 'Open requests'], ['', 'All requests']] : [['', 'All my requests']]),
-      ...state.meta.statuses.map((s) => [s.value, s.label]),
+      ...(staff ? [['active', t('queue.openRequests')], ['', t('queue.allRequests')]] : [['', t('queue.allMine')]]),
+      ...STATUS_KEYS.map((value) => [value, statusLabel(value)]),
     ];
-    const status = selectEl(statusOptions, staff ? 'active' : '');
-    const search = h('input', { type: 'search', placeholder: 'Search by title or request number', 'aria-label': 'Search requests' });
+    const status = selectEl(statusOptions, staff ? 'active' : '', t('queue.filterStatus'));
+    const search = h('input', { type: 'search', placeholder: t('queue.search'), 'aria-label': t('queue.searchLabel') });
     const mineBox = h('input', { type: 'checkbox' });
-    const mine = staff ? h('label', { class: 'inline' }, mineBox, ' Assigned to me') : null;
-    const list = h('div', {}, h('p', { class: 'muted' }, 'Loading…'));
+    const mine = staff ? h('label', { class: 'inline' }, mineBox, ` ${t('queue.mine')}`) : null;
+    const list = h('div', {}, h('p', { class: 'muted' }, t('common.loading')));
 
     async function load() {
       const params = new URLSearchParams();
@@ -248,16 +306,16 @@
         const { tickets } = await api('GET', `/tickets?${params}`);
         list.replaceChildren(tickets.length
           ? table(
-            ['Request', 'Title', 'Category', 'Status', 'Priority', 'Updated'],
-            tickets.map((t) => [
-              h('a', { href: `#/tickets/${t.id}`, class: 'mono' }, t.number),
-              h('a', { href: `#/tickets/${t.id}` }, t.title),
-              t.categoryName,
-              pill(t.status),
-              priorityBadge(t.priority),
-              h('span', { class: 'muted small' }, fmtDate(t.updatedAt)),
+            [t('col.request'), t('col.title'), t('col.category'), t('col.status'), t('col.priority'), t('col.updated')],
+            tickets.map((ticket) => [
+              h('a', { href: `#/tickets/${ticket.id}`, class: 'mono' }, ticket.number),
+              h('a', { href: `#/tickets/${ticket.id}` }, ticket.title),
+              ticket.categoryName,
+              pill(ticket.status),
+              priorityBadge(ticket.priority),
+              h('span', { class: 'muted small' }, fmtDate(ticket.updatedAt)),
             ]))
-          : h('p', { class: 'muted' }, 'No requests match these filters.'));
+          : h('p', { class: 'muted' }, t('queue.empty')));
       } catch (err) {
         list.replaceChildren(h('p', { class: 'error' }, err.message));
       }
@@ -271,11 +329,9 @@
     return h('div', { class: 'stack' },
       card(
         h('div', { class: 'row between' },
-          h('h1', {}, staff ? 'Work queue' : 'My requests'),
-          h('a', { class: 'button', href: '#/new' }, 'New request')),
-        h('p', { class: 'muted' }, staff
-          ? 'Requests from residents, newest activity first. Open a request to respond or change its status.'
-          : 'Track the requests you have submitted. You will see replies from the city here.'),
+          h('h1', {}, staff ? t('queue.title') : t('residents.title')),
+          h('a', { class: 'button', href: '#/new' }, t('nav.newRequest'))),
+        h('p', { class: 'muted' }, staff ? t('queue.intro') : t('residents.intro')),
         h('div', { class: 'toolbar' }, status, search, mine),
         list));
   }
@@ -284,17 +340,18 @@
   async function viewNew() {
     const error = h('p', { class: 'error', role: 'alert' });
     const category = selectEl(
-      [['', 'Choose a category…'], ...state.meta.categories.map((c) => [String(c.id), `${c.name} (${c.departmentName})`])],
+      [['', t('new.chooseCategory')], ...state.meta.categories.map((c) => [String(c.id), `${c.name} (${c.departmentName})`])],
       '',
+      t('field.category'),
     );
-    const title = h('input', { required: true, maxlength: 140, placeholder: 'For example: Pothole on Oak Street' });
-    const location = h('input', { maxlength: 200, placeholder: 'Street address or nearest intersection' });
+    const title = h('input', { required: true, maxlength: 140, placeholder: t('new.titlePlaceholder') });
+    const location = h('input', { maxlength: 200, placeholder: t('new.locationPlaceholder') });
     const description = h('textarea', {
       rows: 5, required: true, maxlength: 4000,
-      placeholder: 'What is happening, where exactly, and how long has it been this way?',
+      placeholder: t('new.descriptionPlaceholder'),
     });
-    const photo = h('input', { type: 'file', accept: PHOTO_TYPES.join(','), 'aria-label': 'Photo of the problem' });
-    const submit = h('button', { type: 'submit' }, 'Submit request');
+    const photo = h('input', { type: 'file', accept: PHOTO_TYPES.join(','), 'aria-label': t('new.photoLabel') });
+    const submit = h('button', { type: 'submit' }, t('new.submit'));
 
     const form = h('form', {
       class: 'stack',
@@ -302,7 +359,7 @@
         event.preventDefault();
         error.textContent = '';
         if (!category.value) {
-          error.textContent = 'Please choose a category.';
+          error.textContent = t('new.chooseCategoryError');
           return;
         }
         submit.disabled = true;
@@ -318,7 +375,7 @@
               await uploadPhoto(data.ticket.id, photo.files[0]);
             } catch (err) {
               // The request is saved either way; the photo can be added on the request page.
-              sessionStorage.setItem('cc3.photoNotice', `Your request was saved, but the photo was not added: ${err.message}`);
+              sessionStorage.setItem('cc3.photoNotice', t('new.photoNotSaved', { message: err.message }));
             }
           }
           go(`/tickets/${data.ticket.id}`);
@@ -327,14 +384,14 @@
           submit.disabled = false;
         }
       },
-    }, labeled('Category', category), labeled('Title', title),
-      labeled('Location (optional)', location), labeled('Describe the problem', description),
-      labeled('Photo (optional, JPEG, PNG or WebP, up to 5 MB)', photo),
+    }, labeled(t('field.category'), category), labeled(t('field.title'), title),
+      labeled(t('new.location'), location), labeled(t('new.describe'), description),
+      labeled(t('new.photo'), photo),
       error, submit);
 
     return card(
-      h('h1', {}, 'New service request'),
-      h('p', { class: 'muted' }, 'Tell us what needs attention. You can follow progress on the My requests page.'),
+      h('h1', {}, t('new.title')),
+      h('p', { class: 'muted' }, t('new.intro')),
       form);
   }
 
@@ -352,23 +409,23 @@
     ].sort((a, b) => a.at.localeCompare(b.at));
 
     const timelineEl = h('ol', { class: 'timeline' }, timeline.map((item) => (item.type === 'event'
-      ? h('li', { class: 'event' }, `${fmtDate(item.at)} · ${item.data.actorName || 'System'}: ${item.data.message}`)
+      ? h('li', { class: 'event' }, `${fmtDate(item.at)} · ${item.data.actorName || t('ticket.system')}: ${item.data.message}`)
       : h('li', { class: `comment${item.data.internal ? ' internal' : ''}` },
         h('div', { class: 'muted small' },
-          `${item.data.authorName}${item.data.internal ? ' · internal note' : ''} · ${fmtDate(item.at)}`),
+          `${item.data.authorName}${item.data.internal ? ` · ${t('ticket.internalNote')}` : ''} · ${fmtDate(item.at)}`),
         h('p', {}, item.data.body)))));
 
     // Resident reply / staff comment form
     const commentText = h('textarea', {
       rows: 3, maxlength: 2000,
-      placeholder: staff ? 'Reply to the resident, or add an internal note.' : 'Add an update or answer a question from the city.',
-      'aria-label': 'Comment',
+      placeholder: staff ? t('ticket.replyPlaceholder') : t('ticket.updatePlaceholder'),
+      'aria-label': t('ticket.comment'),
     });
     const internalBox = h('input', { type: 'checkbox' });
     const commentError = h('p', { class: 'error', role: 'alert' });
-    const commentSubmit = h('button', { type: 'submit' }, 'Post');
+    const commentSubmit = h('button', { type: 'submit' }, t('ticket.post'));
     const commentForm = closed && !staff
-      ? h('p', { class: 'muted' }, 'This request is closed. Submit a new request if the problem comes back.')
+      ? h('p', { class: 'muted' }, t('ticket.closedForResident'))
       : h('form', {
         class: 'stack',
         onsubmit: async (event) => {
@@ -387,14 +444,14 @@
           }
         },
       }, commentText,
-        staff ? h('label', { class: 'inline' }, internalBox, ' Internal note (not visible to the resident)') : null,
+        staff ? h('label', { class: 'inline' }, internalBox, ` ${t('ticket.internalCheck')}`) : null,
         commentError, commentSubmit);
 
     // Staff management panel
     let controls = null;
     if (staff) {
-      const statusSel = selectEl(state.meta.statuses.map((s) => [s.value, s.label]), ticket.status);
-      const prioritySel = selectEl(state.meta.priorities.map((p) => [p.value, p.label]), ticket.priority);
+      const statusSel = selectEl(STATUS_KEYS.map((value) => [value, statusLabel(value)]), ticket.status, t('field.status'));
+      const prioritySel = selectEl(PRIORITY_KEYS.map((value) => [value, t(`priority.${value}`)]), ticket.priority, t('field.priority'));
       const manageError = h('p', { class: 'error', role: 'alert' });
       const save = async (changes) => {
         manageError.textContent = '';
@@ -407,14 +464,14 @@
       };
       const assignedToMe = ticket.assignedToId === state.user.id;
       controls = card(
-        h('h3', {}, 'Manage request'),
+        h('h3', {}, t('ticket.manage')),
         h('div', { class: 'grid2' },
-          labeled('Status', statusSel),
-          labeled('Priority', prioritySel)),
+          labeled(t('field.status'), statusSel),
+          labeled(t('field.priority'), prioritySel)),
         h('div', { class: 'row' },
-          h('button', { onclick: () => save({ status: statusSel.value, priority: prioritySel.value }) }, 'Save changes'),
+          h('button', { onclick: () => save({ status: statusSel.value, priority: prioritySel.value }) }, t('ticket.save')),
           h('button', { class: 'ghost', onclick: () => save({ assignToMe: !assignedToMe }) },
-            assignedToMe ? 'Unassign me' : 'Assign to me')),
+            assignedToMe ? t('ticket.unassignMe') : t('ticket.assignMe'))),
         manageError);
     }
 
@@ -422,7 +479,7 @@
 
     // Photos: thumbnails, plus an upload control unless the request is closed (staff can always add).
     const photoError = h('p', { class: 'error', role: 'alert' });
-    const photoInput = h('input', { type: 'file', accept: PHOTO_TYPES.join(','), 'aria-label': 'Choose a photo' });
+    const photoInput = h('input', { type: 'file', accept: PHOTO_TYPES.join(','), 'aria-label': t('photos.choose') });
     const photoButton = h('button', {
       type: 'button', class: 'ghost',
       onclick: async () => {
@@ -436,49 +493,49 @@
           photoButton.disabled = false;
         }
       },
-    }, 'Add photo');
+    }, t('photos.add'));
     const canUpload = staff || !closed;
     const photoGrid = attachments.length
       ? h('div', { class: 'photos' }, attachments.map((a) => {
-        const img = h('img', { alt: `Photo: ${a.filename}`, loading: 'lazy' });
-        fetchPhotoUrl(a.id).then((url) => { img.src = url; }).catch(() => { img.alt = 'Photo unavailable'; });
+        const img = h('img', { alt: t('photos.alt', { name: a.filename }), loading: 'lazy' });
+        fetchPhotoUrl(a.id).then((url) => { img.src = url; }).catch(() => { img.alt = t('photos.altUnavailable'); });
         return h('figure', {}, img,
           h('figcaption', { class: 'small muted' }, `${a.filename} · ${a.uploadedByName} · ${fmtDate(a.createdAt)}`));
       }))
-      : h('p', { class: 'muted' }, 'No photos yet.');
+      : h('p', { class: 'muted' }, t('photos.none'));
     const photosCard = card(
-      h('h3', {}, 'Photos'),
+      h('h3', {}, t('photos.heading')),
       notice ? h('p', { class: 'error', role: 'status' }, notice) : null,
       photoGrid,
       canUpload
         ? h('div', { class: 'row' }, photoInput, photoButton)
-        : h('p', { class: 'muted small' }, 'Photos cannot be added to a closed request.'),
+        : h('p', { class: 'muted small' }, t('photos.closed')),
       photoError);
 
     return h('div', { class: 'ticket-layout' },
-      h('p', {}, h('a', { href: '#/tickets' }, '← Back to requests')),
+      h('p', {}, h('a', { href: '#/tickets' }, t('ticket.back'))),
       card(
         h('div', { class: 'row between' },
           h('div', {}, h('p', { class: 'mono muted' }, ticket.number), h('h1', {}, ticket.title)),
           pill(ticket.status)),
         h('dl', { class: 'facts' },
-          fact('Category', ticket.categoryName),
-          fact('Department', ticket.departmentName),
-          fact('Priority', cap(ticket.priority)),
-          fact('Location', ticket.location),
-          fact('Submitted by', ticket.submittedByName),
-          fact('Assigned to', ticket.assignedToName || 'Unassigned'),
-          fact('Submitted', fmtDate(ticket.createdAt)),
-          fact('Response target', ticket.dueAt ? fmtDate(ticket.dueAt) : 'None'),
-          fact('Status link', `${location.origin}/#/status/${ticket.publicToken}`),
-          fact('Last update', fmtDate(ticket.updatedAt)),
-          ticket.resolvedAt ? fact('Resolved', fmtDate(ticket.resolvedAt)) : null),
-        h('h3', {}, 'Description'),
+          fact(t('field.category'), ticket.categoryName),
+          fact(t('field.department'), ticket.departmentName),
+          fact(t('field.priority'), t(`priority.${ticket.priority}`)),
+          fact(t('field.location'), ticket.location),
+          fact(t('field.submittedBy'), ticket.submittedByName),
+          fact(t('field.assignedTo'), ticket.assignedToName || t('field.unassigned')),
+          fact(t('field.submitted'), fmtDate(ticket.createdAt)),
+          fact(t('field.responseTarget'), ticket.dueAt ? fmtDate(ticket.dueAt) : t('field.none')),
+          fact(t('field.statusLink'), `${location.origin}/#/status/${ticket.publicToken}`),
+          fact(t('field.lastUpdate'), fmtDate(ticket.updatedAt)),
+          ticket.resolvedAt ? fact(t('field.resolved'), fmtDate(ticket.resolvedAt)) : null),
+        h('h3', {}, t('ticket.description')),
         h('p', { class: 'pre' }, ticket.description)),
       photosCard,
       controls,
       card(
-        h('h3', {}, 'Conversation and history'),
+        h('h3', {}, t('ticket.history')),
         timelineEl,
         commentForm));
   }
@@ -491,7 +548,7 @@
     const phone = h('input', { type: 'tel', maxlength: 20, placeholder: '+1 503 555 1234', value: prefs.phone || '', autocomplete: 'tel' });
     const message = h('p', { class: 'muted', role: 'status' });
     const error = h('p', { class: 'error', role: 'alert' });
-    const submit = h('button', { type: 'submit' }, 'Save notification settings');
+    const submit = h('button', { type: 'submit' }, t('settings.save'));
 
     const form = h('form', {
       class: 'stack',
@@ -508,7 +565,7 @@
           });
           smsBox.checked = saved.notifySms;
           phone.value = saved.phone || '';
-          message.textContent = 'Saved.';
+          message.textContent = t('settings.saved');
         } catch (err) {
           error.textContent = err.message;
         } finally {
@@ -516,25 +573,25 @@
         }
       },
     },
-    h('label', { class: 'inline' }, emailBox, ' Email me when my request changes or the city replies'),
-    h('label', { class: 'inline' }, smsBox, ' Text me the same updates (short messages, no reply text)'),
-    labeled('Mobile number for text messages', phone),
-    h('p', { class: 'muted small' }, 'Use international format, for example +1 503 555 1234. Internal staff notes are never sent.'),
+    h('label', { class: 'inline' }, emailBox, ` ${t('settings.email')}`),
+    h('label', { class: 'inline' }, smsBox, ` ${t('settings.sms')}`),
+    labeled(t('settings.phone'), phone),
+    h('p', { class: 'muted small' }, t('settings.phoneHelp')),
     message, error, submit);
 
     return card(
-      h('h1', {}, 'Notifications'),
-      h('p', { class: 'muted' }, 'Choose how the city can reach you about your requests.'),
+      h('h1', {}, t('settings.title')),
+      h('p', { class: 'muted' }, t('settings.intro')),
       form);
   }
 
-  // ---------- Staff dashboard ----------
+  // ---------- Dashboard (staff) ----------
   // The export needs the sign-in token, so it is fetched and then saved, rather than opened as a link.
   async function downloadCsv(notice) {
-    notice.textContent = 'Preparing…';
+    notice.textContent = t('dash.preparing');
     const res = await fetch('/api/reports/requests.csv', { headers: { Authorization: `Bearer ${state.token}` } });
     if (!res.ok) {
-      notice.textContent = 'The export failed. Try again.';
+      notice.textContent = t('dash.exportFailed');
       return;
     }
     const url = URL.createObjectURL(await res.blob());
@@ -554,28 +611,27 @@
       h('div', { class: 'muted small' }, hint));
     const max = Math.max(1, ...d.byCategory.map((c) => c.total));
     const closedCount = (d.counts.closed || 0) + (d.counts.rejected || 0);
-
-    const exportNotice = h('span', { class: 'muted small' });
+    const exportNotice = h('span', { class: 'muted small', role: 'status' });
     return h('div', { class: 'stack' },
       h('div', { class: 'row between' },
-        h('h1', {}, 'Dashboard'),
+        h('h1', {}, t('dash.title')),
         h('div', {}, exportNotice,
-          h('button', { class: 'ghost', onclick: () => downloadCsv(exportNotice) }, 'Download requests (CSV)'))),
+          h('button', { class: 'ghost', onclick: () => downloadCsv(exportNotice) }, t('dash.download')))),
       h('div', { class: 'stats' },
-        stat('Open requests', d.open, `${d.total} requests in total`),
-        stat('Overdue', d.overdue, 'Open past their response target'),
-        stat('On time', d.slaMetPercent == null ? '—' : `${d.slaMetPercent}%`, 'Resolved within their target'),
-        stat('Average days to resolve', d.avgResolutionDays ?? '—', 'Closed and rejected requests'),
-        stat('Open for over 7 days', d.aging, 'Needs attention'),
-        stat('Closed or rejected', closedCount, 'All time')),
+        stat(t('dash.open'), d.open, t('dash.totalHint', { total: d.total })),
+        stat(t('dash.overdue'), d.overdue, t('dash.overdueHint')),
+        stat(t('dash.onTime'), d.slaMetPercent == null ? '—' : `${d.slaMetPercent}%`, t('dash.onTimeHint')),
+        stat(t('dash.avgDays'), d.avgResolutionDays ?? '—', t('dash.avgHint')),
+        stat(t('dash.aging'), d.aging, t('dash.agingHint')),
+        stat(t('dash.closedRejected'), closedCount, t('dash.allTime'))),
       card(
-        h('h3', {}, 'By department'),
-        table(['Department', 'Requests', 'Resolved', 'Resolved %'],
+        h('h3', {}, t('dash.byDepartment')),
+        table([t('dash.department'), t('dash.requests'), t('dash.resolved'), t('dash.resolvedPct')],
           d.byDepartment.map((x) => [
             x.name, x.total, x.resolved, x.total ? `${Math.round((100 * x.resolved) / x.total)}%` : '—',
           ]))),
       card(
-        h('h3', {}, 'By category'),
+        h('h3', {}, t('dash.byCategory')),
         d.byCategory.map((c) => h('div', { class: 'bar-row' },
           h('span', {}, c.name),
           h('div', { class: 'bar' }, h('i', { style: `width:${((100 * c.total) / max).toFixed(1)}%` })),
@@ -587,11 +643,11 @@
     const { users } = await api('GET', '/users');
     const { notifications } = await api('GET', '/notifications');
     const notice = h('p', { class: 'error', role: 'alert' });
-    const deptOptions = [['', '— none —'], ...state.meta.departments.map((d) => [String(d.id), d.name])];
+    const deptOptions = [['', t('users.noDept')], ...state.meta.departments.map((d) => [String(d.id), d.name])];
 
     const rows = users.map((u) => {
-      const role = selectEl([['citizen', 'Resident'], ['staff', 'Staff'], ['admin', 'Administrator']], u.role);
-      const dept = selectEl(deptOptions, u.departmentId ? String(u.departmentId) : '');
+      const role = selectEl(ROLE_KEYS.map((r) => [r, roleLabel(r)]), u.role, t('users.roleFor', { name: u.name }));
+      const dept = selectEl(deptOptions, u.departmentId ? String(u.departmentId) : '', t('users.deptFor', { name: u.name }));
       const save = async () => {
         notice.textContent = '';
         try {
@@ -614,48 +670,28 @@
       ];
     });
 
-    const statusText = { logged: 'Logged (not sent: outbox mode)', queued: 'Queued', sent: 'Sent', failed: 'Failed' };
     const log = notifications.length
-      ? table(['When', 'Channel', 'To', 'Message', 'Status'], notifications.map((n) => [
+      ? table([t('col.when'), t('col.channel'), t('col.to'), t('col.message'), t('col.status')], notifications.map((n) => [
         h('span', { class: 'small muted' }, fmtDate(n.createdAt)),
-        n.channel === 'sms' ? 'Text' : 'Email',
+        n.channel === 'sms' ? t('notif.text') : t('notif.email'),
         n.recipient,
-        n.subject || (n.channel === 'sms' ? 'Text message' : ''),
-        n.error ? `${statusText[n.status] || n.status}: ${n.error}` : (statusText[n.status] || n.status),
+        n.subject || (n.channel === 'sms' ? t('notif.textMessage') : ''),
+        n.error
+          ? t('notif.failedWith', { status: t(`notif.${n.status}`), error: n.error })
+          : t(`notif.${n.status}`),
       ]))
-      : h('p', { class: 'muted' }, 'No notifications yet.');
+      : h('p', { class: 'muted' }, t('users.noNotifications'));
 
     return h('div', { class: 'stack' },
       card(
-        h('h1', {}, 'Users'),
-        h('p', { class: 'muted' }, 'Residents can submit and track their own requests. Staff work the queue. Changes save as soon as you make them.'),
+        h('h1', {}, t('users.title')),
+        h('p', { class: 'muted' }, t('users.intro')),
         notice,
-        table(['Person', 'Role', 'Department'], rows)),
+        table([t('col.person'), t('col.role'), t('col.department')], rows)),
       card(
-        h('h3', {}, 'Recent notifications'),
-        h('p', { class: 'muted small' }, 'By default CC3 records messages here instead of sending them. Set CC3_EMAIL_PROVIDER or CC3_SMS_PROVIDER to send for real (see the README).'),
+        h('h3', {}, t('users.recent')),
+        h('p', { class: 'muted small' }, t('users.outboxNote')),
         log));
-  }
-
-  // ---------- Public status (no sign-in) ----------
-  // Shows progress for a request to anyone holding its link. It never shows descriptions, locations or names.
-  async function viewPublicStatus(token) {
-    let r;
-    try {
-      r = await api('GET', `/public/requests/${token}`);
-    } catch {
-      return h('main', { class: 'container' }, card(
-        h('h1', {}, 'Request not found'),
-        h('p', { class: 'muted' }, 'Check that you opened the full status link from your request page.')));
-    }
-    return h('main', { class: 'container' }, card(
-      h('p', { class: 'mono muted' }, r.number),
-      h('h1', {}, r.categoryName),
-      h('p', {}, h('span', { class: `pill s-${r.status}` }, r.statusLabel)),
-      h('p', {}, `Submitted ${fmtDate(r.submittedAt)}`),
-      h('p', {}, r.dueAt ? `Response target: ${fmtDate(r.dueAt)}` : 'No response target applies to this type of request.'),
-      r.resolvedAt ? h('p', {}, `Resolved ${fmtDate(r.resolvedAt)}`) : h('p', {}, `Last update ${fmtDate(r.updatedAt)}`),
-      h('p', { class: 'muted small' }, 'This page shows progress only. Sign in to CC3 to read replies and add comments.')));
   }
 
   // ---------- Administration: categories and audit log ----------
@@ -665,16 +701,17 @@
     const { categories } = await api('GET', '/categories');
     const notice = h('p', { class: 'error', role: 'alert' });
     const deptOptions = state.meta.departments.map((d) => [String(d.id), d.name]);
-    const hoursInput = (value) => h('input', {
-      type: 'number', min: 1, max: 8760, step: 1, placeholder: 'No target',
+    const hoursInput = (value, label) => h('input', {
+      type: 'number', min: 1, max: 8760, step: 1, placeholder: t('cat.noTarget'),
       value: value === null || value === undefined ? '' : String(value),
+      'aria-label': label,
     });
 
     const rows = categories.map((c) => {
-      const name = h('input', { value: c.name, maxlength: 60 });
-      const dept = selectEl(deptOptions, String(c.departmentId));
-      const target = hoursInput(c.slaHours);
-      const active = selectEl([['true', 'Active'], ['false', 'Inactive']], String(c.active));
+      const name = h('input', { value: c.name, maxlength: 60, 'aria-label': t('cat.rowName', { name: c.name }) });
+      const dept = selectEl(deptOptions, String(c.departmentId), t('cat.rowDept', { name: c.name }));
+      const target = hoursInput(c.slaHours, t('cat.rowTarget', { name: c.name }));
+      const active = selectEl([['true', t('cat.active')], ['false', t('cat.inactive')]], String(c.active), t('cat.rowStatus', { name: c.name }));
       const save = async () => {
         notice.textContent = '';
         try {
@@ -689,12 +726,12 @@
         }
       };
       [name, dept, target, active].forEach((el) => el.addEventListener('change', save));
-      return [name, dept, target, h('span', { class: 'small muted' }, 'hours'), active];
+      return [name, dept, target, h('span', { class: 'small muted' }, t('cat.hours')), active];
     });
 
-    const newName = h('input', { maxlength: 60, placeholder: 'e.g. Abandoned shopping cart' });
-    const newDept = selectEl(deptOptions, deptOptions[0] && deptOptions[0][0]);
-    const newTarget = hoursInput(null);
+    const newName = h('input', { maxlength: 60, placeholder: t('cat.namePlaceholder'), 'aria-label': t('cat.name') });
+    const newDept = selectEl(deptOptions, deptOptions[0] && deptOptions[0][0], t('cat.department'));
+    const newTarget = hoursInput(null, t('cat.target'));
     const add = async () => {
       notice.textContent = '';
       try {
@@ -711,37 +748,52 @@
 
     return h('div', { class: 'stack' },
       card(
-        h('h1', {}, 'Categories'),
-        h('p', { class: 'muted' }, 'The response target sets the due date on new requests in that category. Changing a target does not move the due date of requests already submitted. Inactive categories stay on old requests but cannot be chosen for new ones.'),
+        h('h1', {}, t('cat.title')),
+        h('p', { class: 'muted' }, t('cat.intro')),
         notice,
-        table(['Category', 'Department', 'Target', '', 'Status'], rows)),
+        table([t('col.category'), t('col.department'), t('col.target'), '', t('col.status')], rows)),
       card(
-        h('h3', {}, 'Add a category'),
+        h('h3', {}, t('cat.addHeading')),
         h('div', { class: 'row' }, newName, newDept, newTarget,
-          h('button', { onclick: add }, 'Add category'))));
+          h('button', { onclick: add }, t('cat.addButton')))));
   }
-
-  const AUDIT_LABELS = {
-    'request.update': 'Request changed',
-    'user.update': 'Role changed',
-    'category.create': 'Category added',
-    'category.update': 'Category changed',
-    'requests.export': 'CSV exported',
-  };
 
   async function viewAudit() {
     const { entries } = await api('GET', '/audit');
     return card(
-      h('h1', {}, 'Audit log'),
-      h('p', { class: 'muted' }, 'The 200 most recent changes to requests, roles, categories and exports.'),
+      h('h1', {}, t('audit.title')),
+      h('p', { class: 'muted' }, t('audit.intro')),
       entries.length
-        ? table(['When', 'Who', 'Change', 'Detail'], entries.map((e) => [
+        ? table([t('col.when'), t('col.who'), t('col.change'), t('col.detail')], entries.map((e) => [
           h('span', { class: 'small muted' }, fmtDate(e.createdAt)),
-          e.actorName || 'System',
-          AUDIT_LABELS[e.action] || e.action,
+          e.actorName || t('ticket.system'),
+          t(`audit.${e.action}`),
           e.detail,
         ]))
-        : h('p', { class: 'muted' }, 'Nothing recorded yet.'));
+        : h('p', { class: 'muted' }, t('audit.none')));
+  }
+
+  // ---------- Public status (no sign-in) ----------
+  // Shows progress for a request to anyone holding its link. It never shows descriptions, locations or names.
+  async function viewPublicStatus(token) {
+    let r;
+    try {
+      r = await api('GET', `/public/requests/${token}`);
+    } catch {
+      return h('main', { class: 'container' }, card(
+        h('h1', {}, t('public.notFound')),
+        h('p', { class: 'muted' }, t('public.checkLink'))));
+    }
+    return h('main', { class: 'container' }, card(
+      h('p', { class: 'mono muted' }, r.number),
+      h('h1', {}, r.categoryName),
+      h('p', {}, h('span', { class: `pill s-${r.status}` }, statusLabel(r.status))),
+      h('p', {}, t('public.submitted', { date: fmtDate(r.submittedAt) })),
+      h('p', {}, r.dueAt ? t('public.target', { date: fmtDate(r.dueAt) }) : t('public.noTarget')),
+      r.resolvedAt
+        ? h('p', {}, t('public.resolved', { date: fmtDate(r.resolvedAt) }))
+        : h('p', {}, t('public.lastUpdate', { date: fmtDate(r.updatedAt) })),
+      h('p', { class: 'muted small' }, t('public.progressOnly'))));
   }
 
   // ---------- Routing ----------
@@ -757,6 +809,10 @@
   ];
 
   async function render() {
+    // Each render gets a number. If a newer one starts before this one finishes, this one must not show its screen.
+    const seq = ++state.renderSeq;
+    const show = (node) => { if (seq === state.renderSeq) mount(node); };
+
     // Arrives here after city sign-in: the session token comes in the URL fragment, which is then removed.
     const sso = location.hash.match(/^#\/sso\?token=([0-9a-f]{64})$/);
     if (sso) {
@@ -767,7 +823,7 @@
     }
     const path = location.hash.replace(/^#/, '') || '/';
     const publicStatus = path.match(/^\/status\/([a-f0-9]{32})$/);
-    if (publicStatus) return mount(await viewPublicStatus(publicStatus[1]));
+    if (publicStatus) return show(await viewPublicStatus(publicStatus[1]));
     try {
       if (state.token && !state.user) {
         try {
@@ -778,9 +834,9 @@
       }
 
       if (!state.user) {
-        if (path === '/register') return mount(viewRegister());
+        if (path === '/register') return show(viewRegister());
         if (path !== '/login') return go('/login');
-        return mount(await viewLogin());
+        return show(await viewLogin());
       }
 
       if (path === '/login' || path === '/register' || path === '/') return go('/tickets');
@@ -788,23 +844,23 @@
 
       const route = ROUTES.find((r) => r.re.test(path));
       if (!route) {
-        return mount(layout(card(h('h2', {}, 'Page not found'),
-          h('p', {}, 'Use the menu above to find what you need.'))));
+        return show(layout(card(h('h2', {}, t('page.notFound')),
+          h('p', {}, t('page.useMenu')))));
       }
       if ((route.role === 'staff' && !isStaff()) || (route.role === 'admin' && !isAdmin())) {
-        return mount(layout(card(h('h2', {}, 'Not available'),
-          h('p', {}, 'This page is only available to city staff.'))));
+        return show(layout(card(h('h2', {}, t('page.notAvailable')),
+          h('p', {}, t('page.staffOnly')))));
       }
 
       const content = await route.view(path.match(route.re));
-      return mount(layout(content));
+      return show(layout(content));
     } catch (err) {
-      return mount(layout(card(h('h2', {}, 'Something went wrong'),
+      return show(layout(card(h('h2', {}, t('page.error')),
         h('p', { class: 'error' }, err.message),
-        h('p', {}, h('a', { href: '#/tickets' }, 'Go to the start page')))));
+        h('p', {}, h('a', { href: '#/tickets' }, t('page.startPage'))))));
     }
   }
 
   window.addEventListener('hashchange', render);
-  render();
+  loadStrings(state.locale).then(render);
 })();

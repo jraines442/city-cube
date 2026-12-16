@@ -213,13 +213,25 @@ Direct SMTP is not built in, to keep the demo free of dependencies. Using a rela
 
 Not yet built: a map of request locations. Locations are still free text.
 
+## Accessibility and languages
+
+**Automated accessibility checks.** `test/a11y.test.js` loads every screen in headless Chrome and runs axe-core against WCAG 2.1 A and AA rules. Any serious or critical violation fails the test. The check needs Chrome; set `CC3_BROWSER` to its path if it is not in a standard location, and the test is skipped when no browser is found.
+
+Automated checks find only part of accessibility. Before go-live, test with a keyboard only and with a screen reader (NVDA on Windows, VoiceOver on macOS) on the resident, staff and administrator screens, and check the colours against the city's own standard.
+
+**Languages.** The interface uses English and Spanish. Every sentence the screens show is in `public/locales/en.json` and `public/locales/es.json`. Residents choose the language from the picker at the bottom of each screen; the choice is remembered in the browser and starts from the browser's language. Dates and times use the chosen language.
+
+To add a language: copy `en.json` to a new file such as `fr.json`, translate the values (keep the `{name}` placeholders), then add the code and name to `LOCALES` in `public/app.js`. `test/i18n.test.js` checks that the files have the same keys and placeholders.
+
+Not yet translated: messages from the server (validation errors, the `error` text that the screens display), notification emails and texts, the audit log's detail text, and category, department and resident names, which come from the data. Right-to-left languages are not supported yet.
+
 ## Known limits (read before you show this to anyone)
 
 This is a **demo, not a production system**. Before real use, it would need at least:
 
 - **Security review and hardening.** Session tokens are stored in the browser's local storage, there is no rate limiting on sign-in, and there is no HTTPS configuration. Passwords need a stronger policy and account recovery.
 - **Identity integration.** Real deployments would use the city's single sign-on or directory service rather than local accounts.
-- **Accessibility audit.** Keyboard and screen-reader behavior has not been formally tested.
+- **Accessibility.** Automated checks run in the test suite (see Accessibility and languages above). Keyboard and screen-reader testing by people who use those tools has not been done.
 - **Notifications are recorded, not sent, by default.** Set a provider (see below) before expecting real emails or texts.
 - **Photos are stored on the local disk.** There is no virus scanning, image resizing or cloud storage.
 - **Multi-city support, backups, audit retention and reporting exports.**
