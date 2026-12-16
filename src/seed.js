@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('node:crypto');
 const { hashPassword } = require('./auth');
 const { STATUS_LABELS } = require('./constants');
 const { makeNumber, logEvent } = require('./db');
@@ -21,9 +22,9 @@ async function seedIfEmpty(db) {
     }
 
     const catIds = {};
-    for (const [name, dept] of CATEGORIES) {
-      catIds[name] = (await t.get('INSERT INTO categories (name, department_id) VALUES (?, ?) RETURNING id',
-        [name, deptIds[dept]])).id;
+    for (const [name, dept, slaHours] of CATEGORIES) {
+      catIds[name] = (await t.get('INSERT INTO categories (name, department_id, sla_hours) VALUES (?, ?, ?) RETURNING id',
+        [name, deptIds[dept], slaHours])).id;
     }
 
     const userIds = {};
@@ -41,16 +42,19 @@ async function seedIfEmpty(db) {
       const updatedAt = status === 'new' ? createdAt : new Date(Math.min(now, createdMs + 2 * DAY)).toISOString();
       const resolvedAt = closing ? new Date(Math.min(now, createdMs + 3 * DAY)).toISOString() : null;
       const categoryId = catIds[catName];
-      const { d: deptId } = await t.get('SELECT department_id AS d FROM categories WHERE id = ?', [categoryId]);
+      const { d: deptId, sla: slaHours } = await t.get(
+        'SELECT department_id AS d, sla_hours AS sla FROM categories WHERE id = ?', [categoryId]);
+      const dueAt = slaHours ? new Date(createdMs + slaHours * 3600000).toISOString() : null;
       const submittedBy = userIds[submitterKey];
       const assignedTo = assigneeKey ? userIds[assigneeKey] : null;
 
       const { id } = await t.get(
         `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
-                              submitted_by, assigned_to, created_at, updated_at, resolved_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+                              submitted_by, assigned_to, created_at, updated_at, resolved_at, due_at, public_token)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [title, `${title}. Reported by a resident; please inspect and advise on next steps.`, location, categoryId,
-          deptId, status, priority, submittedBy, assignedTo, createdAt, updatedAt, resolvedAt],
+          deptId, status, priority, submittedBy, assignedTo, createdAt, updatedAt, resolvedAt, dueAt,
+          crypto.randomBytes(16).toString('hex')],
       );
       await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(createdAt, id), id]);
 

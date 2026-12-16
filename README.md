@@ -140,6 +140,12 @@ All endpoints are under `/api`. Signed-in requests send `Authorization: Bearer <
 | GET | `/attachments/:id` | owner or staff | Show a photo (sent with the sign-in token) |
 | GET / PATCH | `/me/notifications` | signed in | Read or change `notifyEmail`, `notifySms` and `phone` |
 | GET | `/notifications` | administrator | The 100 most recent notifications |
+| GET | `/categories` | administrator | All categories, including inactive ones, with their response target |
+| POST | `/categories` | administrator | Add a category: `name`, `departmentId`, `slaHours` (optional) |
+| PATCH | `/categories/:id` | administrator | Change `name`, `departmentId`, `slaHours` (empty for none) or `active` |
+| GET | `/public/requests/:token` | anyone with the link | Status of one request: category, status, dates and target. No descriptions, locations or names |
+| GET | `/reports/requests.csv` | staff | The request list as CSV, with the same `status`, `q` and `mine` filters |
+| GET | `/audit` | administrator | The 200 most recent changes to requests, roles, categories and exports |
 
 ## City sign-in (OpenID Connect)
 
@@ -196,6 +202,16 @@ By default nothing leaves the computer. Each message is recorded in the database
 | `CC3_SMS_API_BASE_URL` | Base URL of the SMS API (Twilio-compatible). Leave empty for Twilio's public API; set it to an internal gateway for air-gapped sites |
 
 Direct SMTP is not built in, to keep the demo free of dependencies. Using a relay or webhook is the intended route for now.
+
+## Response targets, status links, exports and the audit log
+
+- **Response targets.** Each category can have a target in hours (**Categories** page, administrators only). A new request gets a due date from its category's target. Changing a target does not move the due date of requests already submitted. The dashboard shows how many open requests are **overdue** and the share of resolved requests that met their target. A category with no target gives requests no due date.
+- **Inactive categories** stay on old requests but cannot be chosen for new ones.
+- **Status link.** Every request has a private link, shown on the request page, for example `https://cc3.city.example/#/status/<token>`. It shows the request's progress without sign-in. The token is random, not the request number, so other requests cannot be guessed. Anyone with the link can see the status, so share it only with the resident.
+- **CSV export.** The dashboard's **Download requests (CSV)** button saves the request list as a spreadsheet. The export leaves out descriptions and resident names. Values that a spreadsheet could run as formulas are prefixed so they stay as text.
+- **Audit log.** Administrators see the **Audit log** page: who changed a request's status, priority or assignment, who changed a person's role, who changed a category, and who exported requests. Entries are written in the same transaction as the change they record. The log keeps everything; set a retention policy at the database level if the city requires one.
+
+Not yet built: a map of request locations. Locations are still free text.
 
 ## Known limits (read before you show this to anyone)
 

@@ -4,15 +4,16 @@
 module.exports = {
   DEPARTMENTS: ['Public Works', 'Parks & Recreation', 'Code Enforcement', 'Utilities', 'Administration'],
 
+  // [name, department, target response time in hours (null for none)]
   CATEGORIES: [
-    ['Pothole', 'Public Works'],
-    ['Street light outage', 'Public Works'],
-    ['Broken sidewalk', 'Public Works'],
-    ['Park maintenance', 'Parks & Recreation'],
-    ['Graffiti', 'Code Enforcement'],
-    ['Illegal dumping', 'Code Enforcement'],
-    ['Water leak', 'Utilities'],
-    ['General question', 'Administration'],
+    ['Pothole', 'Public Works', 72],
+    ['Street light outage', 'Public Works', 48],
+    ['Broken sidewalk', 'Public Works', 168],
+    ['Park maintenance', 'Parks & Recreation', 120],
+    ['Graffiti', 'Code Enforcement', 168],
+    ['Illegal dumping', 'Code Enforcement', 72],
+    ['Water leak', 'Utilities', 24],
+    ['General question', 'Administration', null],
   ],
 
   USERS: [
