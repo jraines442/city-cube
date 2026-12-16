@@ -121,7 +121,7 @@
       ? [['#/tickets', 'Work queue'], ['#/dashboard', 'Dashboard'], ['#/new', 'New request']]
       : [['#/tickets', 'My requests'], ['#/new', 'New request']];
     links.push(['#/settings', 'Notifications']);
-    if (isAdmin()) links.push(['#/users', 'Users']);
+    if (isAdmin()) links.push(['#/users', 'Users'], ['#/categories', 'Categories'], ['#/audit', 'Audit log']);
     const roleName = { citizen: 'Resident', staff: 'Staff', admin: 'Administrator' }[state.user.role];
     return h('header', { class: 'topbar' },
       h('div', { class: 'brand' }, h('strong', {}, 'CC3'), h('span', {}, ' · City in a Box (demo)')),
@@ -469,6 +469,8 @@
           fact('Submitted by', ticket.submittedByName),
           fact('Assigned to', ticket.assignedToName || 'Unassigned'),
           fact('Submitted', fmtDate(ticket.createdAt)),
+          fact('Response target', ticket.dueAt ? fmtDate(ticket.dueAt) : 'None'),
+          fact('Status link', `${location.origin}/#/status/${ticket.publicToken}`),
           fact('Last update', fmtDate(ticket.updatedAt)),
           ticket.resolvedAt ? fact('Resolved', fmtDate(ticket.resolvedAt)) : null),
         h('h3', {}, 'Description'),
@@ -527,6 +529,23 @@
   }
 
   // ---------- Staff dashboard ----------
+  // The export needs the sign-in token, so it is fetched and then saved, rather than opened as a link.
+  async function downloadCsv(notice) {
+    notice.textContent = 'Preparing…';
+    const res = await fetch('/api/reports/requests.csv', { headers: { Authorization: `Bearer ${state.token}` } });
+    if (!res.ok) {
+      notice.textContent = 'The export failed. Try again.';
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const a = h('a', { href: url, download: `cc3-requests-${new Date().toISOString().slice(0, 10)}.csv` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice.textContent = '';
+  }
+
   async function viewDashboard() {
     const d = await api('GET', '/dashboard');
     const stat = (label, value, hint) => h('div', { class: 'stat' },
@@ -536,10 +555,16 @@
     const max = Math.max(1, ...d.byCategory.map((c) => c.total));
     const closedCount = (d.counts.closed || 0) + (d.counts.rejected || 0);
 
+    const exportNotice = h('span', { class: 'muted small' });
     return h('div', { class: 'stack' },
-      h('h1', {}, 'Dashboard'),
+      h('div', { class: 'row between' },
+        h('h1', {}, 'Dashboard'),
+        h('div', {}, exportNotice,
+          h('button', { class: 'ghost', onclick: () => downloadCsv(exportNotice) }, 'Download requests (CSV)'))),
       h('div', { class: 'stats' },
         stat('Open requests', d.open, `${d.total} requests in total`),
+        stat('Overdue', d.overdue, 'Open past their response target'),
+        stat('On time', d.slaMetPercent == null ? '—' : `${d.slaMetPercent}%`, 'Resolved within their target'),
         stat('Average days to resolve', d.avgResolutionDays ?? '—', 'Closed and rejected requests'),
         stat('Open for over 7 days', d.aging, 'Needs attention'),
         stat('Closed or rejected', closedCount, 'All time')),
@@ -612,6 +637,113 @@
         log));
   }
 
+  // ---------- Public status (no sign-in) ----------
+  // Shows progress for a request to anyone holding its link. It never shows descriptions, locations or names.
+  async function viewPublicStatus(token) {
+    let r;
+    try {
+      r = await api('GET', `/public/requests/${token}`);
+    } catch {
+      return h('main', { class: 'container' }, card(
+        h('h1', {}, 'Request not found'),
+        h('p', { class: 'muted' }, 'Check that you opened the full status link from your request page.')));
+    }
+    return h('main', { class: 'container' }, card(
+      h('p', { class: 'mono muted' }, r.number),
+      h('h1', {}, r.categoryName),
+      h('p', {}, h('span', { class: `pill s-${r.status}` }, r.statusLabel)),
+      h('p', {}, `Submitted ${fmtDate(r.submittedAt)}`),
+      h('p', {}, r.dueAt ? `Response target: ${fmtDate(r.dueAt)}` : 'No response target applies to this type of request.'),
+      r.resolvedAt ? h('p', {}, `Resolved ${fmtDate(r.resolvedAt)}`) : h('p', {}, `Last update ${fmtDate(r.updatedAt)}`),
+      h('p', { class: 'muted small' }, 'This page shows progress only. Sign in to CC3 to read replies and add comments.')));
+  }
+
+  // ---------- Administration: categories and audit log ----------
+  const parseHours = (raw) => (String(raw).trim() === '' ? null : Number(raw));
+
+  async function viewCategories() {
+    const { categories } = await api('GET', '/categories');
+    const notice = h('p', { class: 'error', role: 'alert' });
+    const deptOptions = state.meta.departments.map((d) => [String(d.id), d.name]);
+    const hoursInput = (value) => h('input', {
+      type: 'number', min: 1, max: 8760, step: 1, placeholder: 'No target',
+      value: value === null || value === undefined ? '' : String(value),
+    });
+
+    const rows = categories.map((c) => {
+      const name = h('input', { value: c.name, maxlength: 60 });
+      const dept = selectEl(deptOptions, String(c.departmentId));
+      const target = hoursInput(c.slaHours);
+      const active = selectEl([['true', 'Active'], ['false', 'Inactive']], String(c.active));
+      const save = async () => {
+        notice.textContent = '';
+        try {
+          await api('PATCH', `/categories/${c.id}`, {
+            name: name.value,
+            departmentId: Number(dept.value),
+            slaHours: parseHours(target.value),
+            active: active.value === 'true',
+          });
+        } catch (err) {
+          notice.textContent = err.message;
+        }
+      };
+      [name, dept, target, active].forEach((el) => el.addEventListener('change', save));
+      return [name, dept, target, h('span', { class: 'small muted' }, 'hours'), active];
+    });
+
+    const newName = h('input', { maxlength: 60, placeholder: 'e.g. Abandoned shopping cart' });
+    const newDept = selectEl(deptOptions, deptOptions[0] && deptOptions[0][0]);
+    const newTarget = hoursInput(null);
+    const add = async () => {
+      notice.textContent = '';
+      try {
+        await api('POST', '/categories', {
+          name: newName.value,
+          departmentId: Number(newDept.value),
+          slaHours: parseHours(newTarget.value),
+        });
+        await render();
+      } catch (err) {
+        notice.textContent = err.message;
+      }
+    };
+
+    return h('div', { class: 'stack' },
+      card(
+        h('h1', {}, 'Categories'),
+        h('p', { class: 'muted' }, 'The response target sets the due date on new requests in that category. Changing a target does not move the due date of requests already submitted. Inactive categories stay on old requests but cannot be chosen for new ones.'),
+        notice,
+        table(['Category', 'Department', 'Target', '', 'Status'], rows)),
+      card(
+        h('h3', {}, 'Add a category'),
+        h('div', { class: 'row' }, newName, newDept, newTarget,
+          h('button', { onclick: add }, 'Add category'))));
+  }
+
+  const AUDIT_LABELS = {
+    'request.update': 'Request changed',
+    'user.update': 'Role changed',
+    'category.create': 'Category added',
+    'category.update': 'Category changed',
+    'requests.export': 'CSV exported',
+  };
+
+  async function viewAudit() {
+    const { entries } = await api('GET', '/audit');
+    return card(
+      h('h1', {}, 'Audit log'),
+      h('p', { class: 'muted' }, 'The 200 most recent changes to requests, roles, categories and exports.'),
+      entries.length
+        ? table(['When', 'Who', 'Change', 'Detail'], entries.map((e) => [
+          h('span', { class: 'small muted' }, fmtDate(e.createdAt)),
+          e.actorName || 'System',
+          AUDIT_LABELS[e.action] || e.action,
+          e.detail,
+        ]))
+        : h('p', { class: 'muted' }, 'Nothing recorded yet.'));
+  }
+
   // ---------- Routing ----------
   const ROUTES = [
     { re: /^\/tickets$/, view: () => viewTickets() },
@@ -619,6 +751,8 @@
     { re: /^\/new$/, view: () => viewNew() },
     { re: /^\/dashboard$/, view: () => viewDashboard(), role: 'staff' },
     { re: /^\/users$/, view: () => viewUsers(), role: 'admin' },
+    { re: /^\/categories$/, view: () => viewCategories(), role: 'admin' },
+    { re: /^\/audit$/, view: () => viewAudit(), role: 'admin' },
     { re: /^\/settings$/, view: () => viewSettings() },
   ];
 
@@ -632,6 +766,8 @@
       history.replaceState(null, '', '#/tickets');
     }
     const path = location.hash.replace(/^#/, '') || '/';
+    const publicStatus = path.match(/^\/status\/([a-f0-9]{32})$/);
+    if (publicStatus) return mount(await viewPublicStatus(publicStatus[1]));
     try {
       if (state.token && !state.user) {
         try {

@@ -16,6 +16,22 @@ const ok = (body) => ({ status: 200, body });
 const created = (body) => ({ status: 201, body });
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
+// Records who changed what. Call it inside the transaction that makes the change, so both commit or neither does.
+async function audit(t, actorId, action, entity, entityId, detail) {
+  await t.run(
+    'INSERT INTO audit_log (actor_id, action, entity, entity_id, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [actorId, action, entity, entityId, detail, nowIso()],
+  );
+}
+
+// One CSV cell. Values that a spreadsheet would run as formulas get a leading quote.
+function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  let text = value instanceof Date ? value.toISOString() : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
 // A photo arrives as base64 inside JSON, so the request body must allow for the ~33% size increase.
 const PHOTO_BODY_LIMIT = Math.ceil((MAX_PHOTO_BYTES * 4) / 3) + 1024;
 
@@ -25,7 +41,8 @@ const TICKET_SELECT = `
          t.submitted_by AS "submittedById", su.name AS "submittedByName",
          t.assigned_to AS "assignedToId", au.name AS "assignedToName",
          t.category_id AS "categoryId", c.name AS "categoryName",
-         t.department_id AS "departmentId", d.name AS "departmentName"
+         t.department_id AS "departmentId", d.name AS "departmentName",
+         t.due_at AS "dueAt", t.public_token AS "publicToken"
   FROM tickets t
   JOIN users su ON su.id = t.submitted_by
   LEFT JOIN users au ON au.id = t.assigned_to
@@ -254,6 +271,7 @@ function createApi(db, options = {}) {
     categories: await db.all(
       `SELECT c.id, c.name, d.name AS "departmentName"
        FROM categories c JOIN departments d ON d.id = c.department_id
+       WHERE c.active
        ORDER BY c.name`,
     ),
     statuses: STATUSES.map((value) => ({ value, label: STATUS_LABELS[value] })),
@@ -261,7 +279,8 @@ function createApi(db, options = {}) {
   }));
 
   // ---------- Tickets ----------
-  route('GET', '/api/tickets', 'user', async ({ url, user }) => {
+  // Filters for the request list and its CSV export. Residents only ever match their own requests.
+  function ticketFilters(url, user) {
     const where = [];
     const args = [];
     if (!isStaff(user.role)) {
@@ -283,9 +302,45 @@ function createApi(db, options = {}) {
       where.push('(t.title ILIKE ? OR t.number ILIKE ?)');
       args.push(`%${q}%`, `%${q}%`);
     }
-    const sql = `${TICKET_SELECT}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
-                 ORDER BY t.updated_at DESC LIMIT 200`;
+    return { clause: where.length ? ` WHERE ${where.join(' AND ')}` : '', args };
+  }
+
+  route('GET', '/api/tickets', 'user', async ({ url, user }) => {
+    const { clause, args } = ticketFilters(url, user);
+    const sql = `${TICKET_SELECT}${clause} ORDER BY t.updated_at DESC LIMIT 200`;
     return ok({ tickets: await db.all(sql, args) });
+  });
+
+  // Staff export of the same list as CSV. Descriptions and submitter identities are left out on purpose.
+  route('GET', '/api/reports/requests.csv', 'staff', async ({ url, user }) => {
+    const { clause, args } = ticketFilters(url, user);
+    const rows = await reporting.all(
+      `SELECT t.number, t.title, t.location, c.name AS category, d.name AS department, t.status, t.priority,
+              t.created_at AS "createdAt", t.due_at AS "dueAt", t.resolved_at AS "resolvedAt",
+              au.name AS "assignedTo"
+       FROM tickets t
+       JOIN categories c ON c.id = t.category_id
+       JOIN departments d ON d.id = t.department_id
+       LEFT JOIN users au ON au.id = t.assigned_to
+       ${clause} ORDER BY t.created_at DESC LIMIT 50000`,
+      args,
+    );
+    const header = ['Request number', 'Title', 'Location', 'Category', 'Department', 'Status', 'Priority',
+      'Submitted', 'Due', 'Resolved', 'Assigned to'];
+    const lines = [header.map(csvCell).join(',')];
+    for (const r of rows) {
+      lines.push([r.number, r.title, r.location, r.category, r.department, r.status, r.priority,
+        r.createdAt, r.dueAt, r.resolvedAt, r.assignedTo].map(csvCell).join(','));
+    }
+    await audit(db, user.id, 'requests.export', 'report', null, `${rows.length} requests exported`);
+    const stamp = new Date().toISOString().slice(0, 10);
+    return {
+      raw: true,
+      mime: 'text/csv; charset=utf-8',
+      data: Buffer.from(`\uFEFF${lines.join('\r\n')}\r\n`, 'utf8'),
+      filename: `cc3-requests-${stamp}.csv`,
+      disposition: 'attachment',
+    };
   });
 
   route('POST', '/api/tickets', 'user', async ({ body, user }) => {
@@ -294,17 +349,21 @@ function createApi(db, options = {}) {
     const location = typeof body.location === 'string' && body.location.trim()
       ? str(body.location, 'Location', 1, 200)
       : null;
-    const category = await db.get('SELECT id, department_id AS "deptId" FROM categories WHERE id = ?',
-      [Number(body.categoryId)]);
+    const category = await db.get(
+      'SELECT id, department_id AS "deptId", sla_hours AS "slaHours" FROM categories WHERE id = ? AND active',
+      [Number(body.categoryId)],
+    );
     if (!category) throw bad('Choose a valid category');
 
     const ts = nowIso();
+    const dueAt = category.slaHours ? new Date(Date.parse(ts) + category.slaHours * 3600000).toISOString() : null;
     const id = await db.tx(async (t) => {
       const { id: newId } = await t.get(
         `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
-                              submitted_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?) RETURNING id`,
-        [title, description, location, category.id, category.deptId, user.id, ts, ts],
+                              submitted_by, created_at, updated_at, due_at, public_token)
+         VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?, ?, ?) RETURNING id`,
+        [title, description, location, category.id, category.deptId, user.id, ts, ts, dueAt,
+          crypto.randomBytes(16).toString('hex')],
       );
       await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(ts, newId), newId]);
       await logEvent(t, newId, user.id, 'Request submitted', ts);
@@ -359,6 +418,7 @@ function createApi(db, options = {}) {
       args.push(ts);
       await t.run(`UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`, [...args, id]);
       for (const message of events) await logEvent(t, id, user.id, message, ts);
+      await audit(t, user.id, 'request.update', 'ticket', id, events.join('; '));
       // The notification job commits with the change, so it is never lost and never sent for a rollback.
       if (newStatus && ticket.submitted_by !== user.id) {
         const label = STATUS_LABELS[newStatus];
@@ -498,6 +558,16 @@ function createApi(db, options = {}) {
        WHERE status NOT IN ('closed', 'rejected')
          AND created_at < now() - interval '7 days'`,
     );
+    const { n: overdue } = await db.get(
+      `SELECT COUNT(*)::int AS n FROM tickets
+       WHERE status NOT IN ('closed', 'rejected') AND due_at IS NOT NULL AND due_at < now()`,
+    );
+    const sla = await db.get(
+      `SELECT COUNT(*)::int AS total,
+              COALESCE(SUM(CASE WHEN resolved_at <= due_at THEN 1 ELSE 0 END), 0)::int AS met
+       FROM tickets WHERE resolved_at IS NOT NULL AND due_at IS NOT NULL`,
+    );
+    const slaMetPercent = sla.total ? Math.round((sla.met * 1000) / sla.total) / 10 : null;
     const byDepartment = await db.all(
       `SELECT d.name, COUNT(t.id)::int AS total,
               COALESCE(SUM(CASE WHEN t.status IN ('closed', 'rejected') THEN 1 ELSE 0 END), 0)::int AS resolved
@@ -513,6 +583,8 @@ function createApi(db, options = {}) {
       total,
       open,
       aging,
+      overdue,
+      slaMetPercent,
       avgResolutionDays: avg == null ? null : Math.round(avg * 10) / 10,
       counts,
       byDepartment,
@@ -571,9 +643,120 @@ function createApi(db, options = {}) {
       }
     }
 
-    await db.run('UPDATE users SET role = ?, department_id = ? WHERE id = ?', [role, departmentId, id]);
+    const changes = [];
+    if (role !== target.role) changes.push(`role from ${target.role} to ${role}`);
+    if (departmentId !== target.departmentId) changes.push('department');
+    await db.tx(async (t) => {
+      await t.run('UPDATE users SET role = ?, department_id = ? WHERE id = ?', [role, departmentId, id]);
+      if (changes.length) await audit(t, user.id, 'user.update', 'user', id, changes.join(', '));
+    });
     return ok({ user: await publicUser(db, id) });
   });
+
+  // Categories: the administrator sets the department, the target response time and whether residents can pick it.
+  const CATEGORY_SELECT = `SELECT c.id, c.name, c.active, c.sla_hours AS "slaHours",
+                                  c.department_id AS "departmentId", d.name AS "departmentName"
+                           FROM categories c JOIN departments d ON d.id = c.department_id`;
+
+  async function categoryInput(body, current) {
+    const name = body.name === undefined ? current.name : str(body.name, 'Name', 2, 60);
+    let departmentId = current.departmentId;
+    if (body.departmentId !== undefined) {
+      const dept = await db.get('SELECT id FROM departments WHERE id = ?', [Number(body.departmentId)]);
+      if (!dept) throw bad('Choose a valid department');
+      departmentId = dept.id;
+    }
+    let slaHours = current.slaHours;
+    if (body.slaHours !== undefined) {
+      if (body.slaHours === null || body.slaHours === '') {
+        slaHours = null;
+      } else {
+        const n = Number(body.slaHours);
+        if (!Number.isInteger(n) || n < 1 || n > 8760) {
+          throw bad('The target must be a whole number of hours from 1 to 8760, or empty for no target');
+        }
+        slaHours = n;
+      }
+    }
+    const active = body.active === undefined ? current.active : body.active === true;
+    return { name, departmentId, slaHours, active };
+  }
+
+  route('GET', '/api/categories', 'admin', async () => ok({
+    categories: await db.all(`${CATEGORY_SELECT} ORDER BY c.active DESC, c.name`),
+  }));
+
+  route('POST', '/api/categories', 'admin', async ({ body, user }) => {
+    if (body.name === undefined) throw bad('Name is required');
+    const input = await categoryInput(body, { name: '', departmentId: null, slaHours: null, active: true });
+    if (!input.departmentId) throw bad('Choose a department');
+    let id;
+    try {
+      id = await db.tx(async (t) => {
+        const row = await t.get(
+          'INSERT INTO categories (name, department_id, sla_hours, active) VALUES (?, ?, ?, ?) RETURNING id',
+          [input.name, input.departmentId, input.slaHours, input.active],
+        );
+        await audit(t, user.id, 'category.create', 'category', row.id, `Created ${input.name}`);
+        return row.id;
+      });
+    } catch (err) {
+      if (err.code === '23505') throw bad('A category with that name already exists');
+      throw err;
+    }
+    return created({ category: await db.get(`${CATEGORY_SELECT} WHERE c.id = ?`, [id]) });
+  });
+
+  route('PATCH', '/api/categories/:id', 'admin', async ({ params, body, user }) => {
+    const id = idParam(params.id);
+    const current = await db.get(`${CATEGORY_SELECT} WHERE c.id = ?`, [id]);
+    if (!current) throw notFound('Category not found');
+    const input = await categoryInput(body, current);
+    const changes = [];
+    if (input.name !== current.name) changes.push(`name to ${input.name}`);
+    if (input.departmentId !== current.departmentId) changes.push('department');
+    if (input.slaHours !== current.slaHours) changes.push(`target to ${input.slaHours ?? 'none'} hours`);
+    if (input.active !== current.active) changes.push(input.active ? 'reactivated' : 'deactivated');
+    try {
+      await db.tx(async (t) => {
+        await t.run('UPDATE categories SET name = ?, department_id = ?, sla_hours = ?, active = ? WHERE id = ?',
+          [input.name, input.departmentId, input.slaHours, input.active, id]);
+        if (changes.length) {
+          await audit(t, user.id, 'category.update', 'category', id, `Changed ${changes.join(', ')} for ${input.name}`);
+        }
+      });
+    } catch (err) {
+      if (err.code === '23505') throw bad('A category with that name already exists');
+      throw err;
+    }
+    return ok({ category: await db.get(`${CATEGORY_SELECT} WHERE c.id = ?`, [id]) });
+  });
+
+  // Public status: anyone with the private token from a request's page can read its status. No descriptions,
+  // locations or people's names are returned. Rate-limited per client address against guessing.
+  route('GET', '/api/public/requests/:token', 'none', async ({ params }) => {
+    const token = String(params.token);
+    if (!/^[a-f0-9]{32}$/.test(token)) throw notFound('Request not found');
+    const row = await db.get(
+      `SELECT t.number, c.name AS "categoryName", t.status,
+              t.created_at AS "submittedAt", t.updated_at AS "updatedAt",
+              t.resolved_at AS "resolvedAt", t.due_at AS "dueAt"
+       FROM tickets t JOIN categories c ON c.id = t.category_id
+       WHERE t.public_token = ?`,
+      [token],
+    );
+    if (!row) throw notFound('Request not found');
+    return ok({ ...row, statusLabel: STATUS_LABELS[row.status] });
+  }, { limit: { max: 60, windowSeconds: 15 * 60 } });
+
+  route('GET', '/api/audit', 'admin', async () => ok({
+    entries: await db.all(
+      `SELECT a.id, a.action, a.entity, a.entity_id AS "entityId", a.detail,
+              a.created_at AS "createdAt", u.name AS "actorName"
+       FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+       ORDER BY a.id DESC LIMIT 200`,
+    ),
+  }));
 
   // ---------- Dispatcher ----------
   return async function handle(req, res, url) {
@@ -625,7 +808,7 @@ function createApi(db, options = {}) {
           'Content-Length': result.data.length,
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
-          'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(result.filename)}`,
+          'Content-Disposition': `${result.disposition || 'inline'}; filename*=UTF-8''${encodeURIComponent(result.filename)}`,
         });
         return res.end(result.data);
       }
