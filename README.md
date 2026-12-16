@@ -6,9 +6,9 @@ All data is **fictional sample data**. Do not enter real resident information in
 
 ## Watch the demo (40 seconds)
 
-[![CC3 demo: a resident reports a pothole, staff reply, and the dashboard](docs/demo/poster.png)](docs/demo/cc3-demo.mp4)
+![CC3 demo: a resident reports a pothole, staff reply, and the dashboard](docs/demo/cc3-demo.gif)
 
-A resident submits a pothole report with a photo, staff change its status and reply, then the dashboard and notification settings are shown. [Watch the video](docs/demo/cc3-demo.mp4). The data is fictional sample data.
+A resident submits a pothole report with a photo, staff change its status and reply, then the dashboard and notification settings are shown. [Watch the full-quality video](docs/demo/cc3-demo.mp4). The data is fictional sample data.
 
 ## What you can do
 
