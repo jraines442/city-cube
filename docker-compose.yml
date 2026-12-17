@@ -1,0 +1,101 @@
+# Local or single-host stack that mirrors the scaled layout:
+#   nginx -> app (2 replicas) -> PostgreSQL, MinIO (S3 storage)
+#   worker (1 or more replicas) processes notifications.
+# Start: cp .env.example .env  (then change the passwords), then: docker compose up --build -d
+# Scale the web tier: docker compose up -d --scale app=3
+x-app-env: &app-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-cc3}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-cc3}
+  STORAGE_BACKEND: s3
+  S3_BUCKET: ${S3_BUCKET:-cc3-photos}
+  S3_REGION: us-east-1
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY_ID: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+  S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+  CC3_EMAIL_PROVIDER: ${CC3_EMAIL_PROVIDER:-outbox}
+  CC3_EMAIL_WEBHOOK_URL: ${CC3_EMAIL_WEBHOOK_URL:-}
+  CC3_SMS_PROVIDER: ${CC3_SMS_PROVIDER:-outbox}
+  CC3_SMS_API_BASE_URL: ${CC3_SMS_API_BASE_URL:-}
+  CC3_TWILIO_SID: ${CC3_TWILIO_SID:-}
+  CC3_TWILIO_TOKEN: ${CC3_TWILIO_TOKEN:-}
+  CC3_TWILIO_FROM: ${CC3_TWILIO_FROM:-}
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-cc3}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-cc3}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-cc3} -d ${POSTGRES_DB:-cc3}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+    volumes:
+      - miniodata:/data
+
+  # Creates the photo bucket. Retries until MinIO answers, so it works on a cold start.
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      - minio
+    entrypoint: >
+      /bin/sh -c "
+      until mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD}; do sleep 2; done &&
+      mc mb --ignore-existing local/$${S3_BUCKET}
+      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?set MINIO_ROOT_USER in .env}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?set MINIO_ROOT_PASSWORD in .env}
+      S3_BUCKET: ${S3_BUCKET:-cc3-photos}
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *app-env
+      RUN_WORKER: "false"
+    stop_grace_period: 30s
+
+  worker:
+    build: .
+    restart: unless-stopped
+    command: ["node", "worker.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *app-env
+    stop_grace_period: 30s
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "8080:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+
+volumes:
+  pgdata:
+  miniodata:
