@@ -50,11 +50,11 @@ async function seedIfEmpty(db) {
 
       const { id } = await t.get(
         `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
-                              submitted_by, assigned_to, created_at, updated_at, resolved_at, due_at, public_token)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+                              submitted_by, assigned_to, created_at, updated_at, resolved_at, due_at, public_token, short_code)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
         [title, `${title}. Reported by a resident; please inspect and advise on next steps.`, location, categoryId,
           deptId, status, priority, submittedBy, assignedTo, createdAt, updatedAt, resolvedAt, dueAt,
-          crypto.randomBytes(16).toString('hex')],
+          crypto.randomBytes(16).toString('hex'), crypto.randomBytes(6).toString('hex')],
       );
       await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(createdAt, id), id]);
 

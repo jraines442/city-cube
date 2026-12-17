@@ -210,3 +210,18 @@ test('the dashboard counts overdue requests and the share resolved on time', asy
   const closed = await call('GET', '/api/dashboard', { token: staffToken });
   assert.equal(closed.body.overdue, before, 'closed requests are not overdue');
 });
+
+test('short status links redirect to the status page and reject unknown codes', async () => {
+  const mine = await call('GET', '/api/tickets', { token: citizenToken });
+  const ticket = mine.body.tickets.find((t) => t.title === 'Deep pothole by the crossing');
+  const detail = await call('GET', `/api/tickets/${ticket.id}`, { token: citizenToken });
+  const { shortCode, publicToken } = detail.body.ticket;
+  assert.match(shortCode, /^[a-f0-9]{12}$/);
+
+  const r = await fetch(`${base}/s/${shortCode}`, { redirect: 'manual' });
+  assert.equal(r.status, 302);
+  assert.equal(r.headers.get('location'), `/#/status/${publicToken}`);
+
+  assert.equal((await fetch(`${base}/s/${'0'.repeat(12)}`, { redirect: 'manual' })).status, 404);
+  assert.equal((await fetch(`${base}/s/not-a-code`, { redirect: 'manual' })).status, 404);
+});

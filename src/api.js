@@ -42,7 +42,7 @@ const TICKET_SELECT = `
          t.assigned_to AS "assignedToId", au.name AS "assignedToName",
          t.category_id AS "categoryId", c.name AS "categoryName",
          t.department_id AS "departmentId", d.name AS "departmentName",
-         t.due_at AS "dueAt", t.public_token AS "publicToken"
+         t.due_at AS "dueAt", t.public_token AS "publicToken", t.short_code AS "shortCode"
   FROM tickets t
   JOIN users su ON su.id = t.submitted_by
   LEFT JOIN users au ON au.id = t.assigned_to
@@ -360,10 +360,10 @@ function createApi(db, options = {}) {
     const id = await db.tx(async (t) => {
       const { id: newId } = await t.get(
         `INSERT INTO tickets (title, description, location, category_id, department_id, status, priority,
-                              submitted_by, created_at, updated_at, due_at, public_token)
-         VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?, ?, ?) RETURNING id`,
+                              submitted_by, created_at, updated_at, due_at, public_token, short_code)
+         VALUES (?, ?, ?, ?, ?, 'new', 'medium', ?, ?, ?, ?, ?, ?) RETURNING id`,
         [title, description, location, category.id, category.deptId, user.id, ts, ts, dueAt,
-          crypto.randomBytes(16).toString('hex')],
+          crypto.randomBytes(16).toString('hex'), crypto.randomBytes(6).toString('hex')],
       );
       await t.run('UPDATE tickets SET number = ? WHERE id = ?', [makeNumber(ts, newId), newId]);
       await logEvent(t, newId, user.id, 'Request submitted', ts);
@@ -748,6 +748,15 @@ function createApi(db, options = {}) {
     if (!row) throw notFound('Request not found');
     return ok({ ...row, statusLabel: STATUS_LABELS[row.status] });
   }, { limit: { max: 60, windowSeconds: 15 * 60 } });
+
+  // Short link: /s/<code> sends the reader to the request's status page. Rate-limited against guessing.
+  route('GET', '/s/:code', 'none', async ({ params }) => {
+    const code = String(params.code);
+    if (!/^[a-f0-9]{12}$/.test(code)) throw notFound('Request not found');
+    const row = await db.get('SELECT public_token FROM tickets WHERE short_code = ?', [code]);
+    if (!row) throw notFound('Request not found');
+    return { redirect: `/#/status/${row.public_token}` };
+  }, { limit: { max: 120, windowSeconds: 15 * 60 } });
 
   route('GET', '/api/audit', 'admin', async () => ok({
     entries: await db.all(

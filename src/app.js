@@ -95,7 +95,7 @@ function createHandler(db, options = {}) {
           return sendJson(res, 503, { status: 'unavailable' });
         }
       }
-      if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/api' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/s/')) {
         return await api(req, res, url);
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
