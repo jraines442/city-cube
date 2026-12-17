@@ -101,7 +101,7 @@ th { font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; color: 
 /* Ticket detail */
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .8rem 1.2rem; margin: 1rem 0; }
 .facts dt { font-size: .8rem; color: var(--muted); }
-.facts dd { margin: 0; font-weight: 500; }
+.facts dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
 .timeline { list-style: none; padding: 0; margin: 0 0 1.2rem; display: flex; flex-direction: column; gap: .7rem; }
 .timeline .event { font-size: .9rem; color: var(--muted); border-left: 3px solid var(--line); padding-left: .7rem; }
 .timeline .comment { background: #f9fafb; border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }

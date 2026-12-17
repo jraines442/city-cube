@@ -527,7 +527,7 @@
           fact(t('field.assignedTo'), ticket.assignedToName || t('field.unassigned')),
           fact(t('field.submitted'), fmtDate(ticket.createdAt)),
           fact(t('field.responseTarget'), ticket.dueAt ? fmtDate(ticket.dueAt) : t('field.none')),
-          fact(t('field.statusLink'), `${location.origin}/#/status/${ticket.publicToken}`),
+          fact(t('field.statusLink'), `${location.origin}/s/${ticket.shortCode}`),
           fact(t('field.lastUpdate'), fmtDate(ticket.updatedAt)),
           ticket.resolvedAt ? fact(t('field.resolved'), fmtDate(ticket.resolvedAt)) : null),
         h('h3', {}, t('ticket.description')),
