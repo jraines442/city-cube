@@ -23,13 +23,23 @@ When a resident replies to a request marked "Waiting on citizen", it automatical
 ## Run it on Windows
 
 1. **Install Node.js 22.13 or newer** (LTS) from https://nodejs.org. Accept the defaults.
-2. **Unzip** `cc3-demo.zip` to a folder, for example `C:\Projects\cc3-demo`.
-3. **Double-click `start.bat`.** A console window opens and shows the address.
-4. Open **http://localhost:3000** in your browser.
+2. **Install PostgreSQL 14 or newer** and create an empty database called `cc3`. Note the username, password and port you chose.
+3. **Set the database address once.** Open Command Prompt and run (use your own username and password):
+
+   ```
+   setx DATABASE_URL "postgres://cc3:change-me@localhost:5432/cc3"
+   ```
+
+   Close that window. `setx` only applies to windows opened afterwards.
+4. **Download the project** from GitHub (Code > Download ZIP) and unzip it to a folder, for example `C:\Projects\cc3`.
+5. **Double-click `start.bat`.** The first run installs the packages CC3 needs (this takes a minute or two and needs internet access). A console window then opens and shows the address.
+6. Open **http://localhost:3000** in your browser.
+
+If `start.bat` reports that `DATABASE_URL` is not set, step 3 was not applied in the window you used. Open a new window and run the file again.
 
 To stop the demo, close the console window or press `Ctrl+C`.
 
-This version stores data in **PostgreSQL**. Install PostgreSQL 14 or newer, create an empty database, and set `DATABASE_URL` before starting (see below). Then run `npm install` once.
+Windows support is not yet tested on a clean machine. The launcher has been written to handle the common first-run steps, but please report any step that does not work as described.
 
 ### Configuration
 
